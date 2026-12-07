@@ -1,0 +1,65 @@
+# Changelog
+
+## 1.8.1
+
+Payment choices now match your country. Canadian shops see cash, debit, credit card, e-Transfer and cheque.
+
+## 1.8
+
+**Simpler Settings.** Settings is now a short menu in three groups: Your shop, Customers and This computer. Each topic opens its own page with its own Save button, written in plain words.
+- **Prices & taxes:** pick your province and the taxes fill in, with a one-line summary of what invoices will charge.
+- **Email:** choose Gmail, Outlook, Microsoft 365 or Yahoo and the server settings fill in for you.
+- **Message wording:** tap buttons like "Customer name" to drop details into a message.
+- **Service reminders and the inspection checklist:** each is now a list you can add to and remove from, instead of a block of text.
+- **Phones & other computers:** explains the two ways to use other devices, one at a time.
+
+**Clearer menus and repair orders.** The menus have icons. On a repair order, the buttons say "Print or PDF" and "Email or text". The tax rate is tucked away because you rarely change it per order, and Delete is moved to the bottom so it's hard to hit by accident.
+
+## 1.7
+
+**Invoice styles.** Eight PDF looks: Classic, Bold, Minimal, Work Order, Racing Stripe, Night Garage, Poster and Checkered.
+- Pick the shop default and upload your logo in **More → Settings → Invoice style & logo**. White borders are trimmed off the logo automatically.
+- On any invoice, **Print / PDF** lets you switch styles for that one invoice and set the one you like as the default.
+- Emailed and texted PDFs use the default style. Fonts are built in, so PDFs look the same on every computer and phone.
+
+**Test mode.** A practice copy of the app filled with made-up customers, vehicles, invoices, open repair orders and due reminders.
+- Start it from **More → Settings → Test mode**. A striped banner stays at the top while you're in it.
+- Your real records are never touched. Emails and texts are only pretended: they show in the sent log marked "test mode" and nothing goes out. Sync is switched off.
+- **Reset** brings back fresh demo data. **Exit** takes you back to your real records.
+- On Windows the practice copy runs on the next port (4101) and keeps its data in the `test-mode` folder inside the data folder. On the phone it uses its own separate storage.
+
+## 1.5
+
+- **First-run setup:** a welcome screen asks for shop name, contact details, country/province and labour rate. A Getting started checklist then guides you through the rest.
+- **Smarter search:** phone numbers match in any format ("604-555-0101", "(604) 555 0101" or just the last 4 digits). Plates match with or without spaces or dashes, and VINs match from any part. The same search box in **New repair order** finds the customer or the vehicle; pick the vehicle and the repair order starts. **Enter** picks the top result.
+- **Duplicate warnings:** typing a phone, email, VIN or plate that's already on file warns you and offers the existing record.
+- **Big shops:** lists page through any number of records with **Show more**. The dashboard and lists stay fast with tens of thousands of invoices, tested with 8,000 invoices and 1,500 customers.
+- **Safer saving:** the database is written to disk at least every 2 seconds, even when the shop is busy.
+- **Tidier records:** phone numbers are saved as (555) 214-0937, and VINs and plates in capitals. Customers and vehicles with no history can be deleted; those with invoices are protected.
+- **Shortcuts:** **/** jumps to search, **Alt+N** starts a new repair order and **Ctrl+S** saves.
+
+## 1.4 — Country settings
+
+Under **Settings → Country & taxes**, choose **United States** or **Canada**.
+
+- **Canada:** pick your province or territory to fill in its current general rates:
+  - HST: ON 13%, NS 14%, NB / NL / PE 15%
+  - GST 5% only: AB, NT, NU, YT
+  - GST 5% plus a provincial tax: BC PST 7%, MB RST 7%, SK PST 6%, QC QST 9.975%
+- **Kilometres:** the app switches to kilometres, and offers to convert your service reminder intervals.
+- **Two taxes:** invoices show each tax on its own line, and you can choose whether the second tax applies to labour.
+- **Tax number:** your GST/HST registration number prints under the shop details.
+- **Existing invoices:** they keep the rates they were created with.
+- **Spelling:** Canada shows "Labour".
+
+Confirm the tax rules for your shop with your accountant.
+
+## 1.3
+
+- **Profit per job.** Enter your cost on each line; typing a part's cost fills its price using your default markup. The editor shows your cost, gross profit and margin, which never appear on customer copies. The dashboard shows profit for the month.
+- **Email and text.** Use **Send** on any invoice or estimate. Email goes through your own email account (SMTP) with the PDF attached. Texts go through a Twilio account and contain a summary. Set both up under **Settings → Email & text**, where you can also send a test. Passwords are encrypted with Windows' per-user protection.
+- **PDF download.** Available from the Send dialog.
+- **Vehicle inspection.** Click **Start inspection** on a repair order and mark each item Good / Soon / Now / N/A with notes. **+ Quote** turns a flagged item into a line item. Flagged items print on the invoice. Edit the checklist in Settings.
+- **Photos.** Add photos to a repair order; on a phone this opens the camera. Choose which photos print on the invoice. Photos sync between computers.
+- **Service reminders.** The Reminders page lists customers due for services, based on when each service was last done here, the intervals in Settings, and how much each car is driven. You can text, email or mark as called. Each vehicle page shows its upcoming services.
+- **VIN decode.** Paste a 17-character VIN in the vehicle form and the year, make, model, trim and engine fill in automatically, using the free NHTSA service. This needs internet.

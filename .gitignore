@@ -1,0 +1,12 @@
+node_modules/
+dist/
+dist-mobile/
+mobile/vendor/
+*.db
+*.db-journal
+data/
+backups/
+test-mode/
+.DS_Store
+Thumbs.db
+npm-debug.log*
