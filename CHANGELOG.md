@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.9.1
+
+**Standalone Android app.** The Android app keeps everything on the phone. It has no syncing and no test mode, and nothing is sent anywhere unless you choose to.
+
+**Backups on the phone.**
+- **One file, photos included.** A backup now holds everything, photos too. *Send a backup…* hands it to Gmail, Google Drive or any other app.
+- **Restoring is safe.** It checks the file first: a wrong file is refused and nothing changes. You can also roll back to any of the last 7 days.
+- **Reminders.** The home screen and Settings remind you when a backup is more than two weeks old.
+
+**Fixes.**
+- **Lost changes on busy days (Windows and phone).** When many changes came in quickly, a save could start in the middle of a change. That save failed and undid the change being made. Saves now wait for each change to finish. The stress test found this: 5,000 invoices went in and 4,997 came back. Now all 5,000 do.
+- **Order status saves straight away.** Tapping *Invoiced* (or any other step) on a repair order used to wait for you to press Save.
+- **Unsaved edits are kept when you switch apps.** An open order's unsaved changes are saved when the phone switches to another app.
+- **Settings in test mode (phone page).** Settings didn't open on the phone page while in test mode.
+- **Shop name printed twice.** The Classic and Minimal invoices showed the shop name twice when there was no logo.
+- **Shop phone number.** It's now formatted like (780) 555-0100.
+- **Small screens.** Long email addresses, names and part descriptions no longer push the screen sideways, and the two-column rows in forms fit narrow pop-ups.
+- **VIN lookup with no internet.** The message now says to check the connection or type the details in, instead of mentioning "this computer".
+
+## 1.9.0
+
+**Flat-rate services.** Save jobs you charge one set price for, like "Oil change package — $89.95", in *Settings → Flat-rate services*. Each one can have a line about what's included, whether it's taxed, and your cost for profit tracking. On any repair order, tap **+ Service** to add one, or add a one-off service. Services get their own total on orders, invoices, the home screen and the spreadsheet export.
+
+**Android app.** A real Android app for phones like the Samsung Galaxy S23. It runs the full app and syncs with the shop computer, and it adds camera photos, emailing invoices with the PDF attached, *Share PDF*, printing, saving to *Downloads*, and the back button. GitHub builds the APK automatically.
+
+**Fixes.** Building the phone version from a fresh copy of the project works again, because two missing build tools are now listed in package.json.
+
 ## 1.8.1
 
 Payment choices now match your country. Canadian shops see cash, debit, credit card, e-Transfer and cheque.

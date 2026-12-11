@@ -1,0 +1,125 @@
+'use strict';
+/* Phone platform layer: runs the same app core in the page, with the database and photos
+   stored on the device (IndexedDB). The UI talks to it through window.SIM_LOCAL. */
+const { Buffer } = require('buffer');
+globalThis.Buffer = globalThis.Buffer || Buffer;
+const fs = require('fs');
+const express = require('express');
+const initSqlJs = require('./vendor/sql-wasm.js');
+const { createServer } = require('../server/app');
+
+// The Android app is a standalone edition: all data stays on the phone, no syncing, no test mode.
+/* global __EDITION__ */
+const STANDALONE = __EDITION__ === 'android';
+// Test mode (phone page only) keeps its practice data in a separate store on the phone.
+const lsGet = k => { try { return localStorage.getItem(k); } catch { return null; } };
+const TEST = !STANDALONE && lsGet('sim_test_mode') === '1';
+const DB_NAME = 'shop-invoice-manager' + (TEST ? '-test' : '');
+function idb() {
+  return new Promise((resolve, reject) => {
+    const r = indexedDB.open(DB_NAME, 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore('kv'); r.result.createObjectStore('files'); };
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+}
+const tx = (db, store, mode, fn) => new Promise((resolve, reject) => {
+  const t = db.transaction(store, mode); const s = t.objectStore(store);
+  const out = fn(s); t.oncomplete = () => resolve(out && out.result !== undefined ? out.result : out); t.onerror = () => reject(t.error);
+});
+
+async function boot() {
+  const store = await idb();
+  try { await navigator.storage?.persist?.(); } catch {}
+
+  // Photos: load from device storage, then mirror every change back.
+  await new Promise((resolve, reject) => {
+    const t = store.transaction('files', 'readonly'); const req = t.objectStore('files').openCursor();
+    req.onsuccess = () => { const c = req.result; if (c) { fs._files.set(c.key, new Uint8Array(c.value)); c.continue(); } else resolve(); };
+    req.onerror = () => reject(req.error);
+  });
+  fs._onChange((op, path, bytes) => { tx(store, 'files', 'readwrite', s => (op === 'put' ? s.put(bytes, path) : s.delete(path))).catch(e => console.error('photo save', e)); });
+
+  // Database file: kept in IndexedDB; writes are queued so the newest always wins.
+  let writing = Promise.resolve();
+  const storage = {
+    read: () => tx(store, 'kv', 'readonly', s => s.get('db')).then(v => (v ? new Uint8Array(v) : null)),
+    write(bytes) { const copy = bytes.slice(); writing = writing.then(() => tx(store, 'kv', 'readwrite', s => s.put(copy, 'db'))).catch(e => console.error('save failed', e)); },
+    backup(bytes, keep) {
+      const day = new Date().toISOString().slice(0, 10);
+      tx(store, 'kv', 'readwrite', s => { s.put(bytes.slice(), 'backup-' + day); return s.getAllKeys(); })
+        .then(keys => { const old = keys.filter(k => String(k).startsWith('backup-')).sort(); const extra = old.slice(0, Math.max(0, old.length - 7)); if (extra.length) tx(store, 'kv', 'readwrite', s => extra.forEach(k => s.delete(k))); });
+      return 'phone-backup-' + day;
+    }
+  };
+
+  const wasm = Uint8Array.from(atob(globalThis.__SQL_WASM_B64), c => c.charCodeAt(0));
+  const SQL = await initSqlJs({ wasmBinary: wasm });
+  let seed = null; if (TEST) { try { seed = JSON.parse(lsGet('sim_test_seed') || 'null'); } catch {} }
+  const srv = await createServer({ dataDir: '/data', port: 0, dbOptions: { SQL, storage }, platform: 'phone', testMode: TEST, seedSettings: seed, standalone: STANDALONE });
+  // Saves are batched; this writes everything now (called when the app goes to the background).
+  window.__flushNow = () => { srv.db.saveNow(); return true; };
+  window.addEventListener('pagehide', () => srv.db.saveNow());
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') srv.db.saveNow(); });
+
+  const urls = new Map();
+  window.SIM_LOCAL = {
+    handle: (method, url, body) => express.handle(method, url, body),
+    photoURL(file) {
+      if (urls.has(file)) return urls.get(file);
+      const bytes = fs._files.get('/data/photos/' + file);
+      if (!bytes) return '';
+      const u = URL.createObjectURL(new Blob([bytes], { type: file.endsWith('.png') ? 'image/png' : file.endsWith('.webp') ? 'image/webp' : 'image/jpeg' }));
+      urls.set(file, u); return u;
+    },
+    // A backup is the database file with every photo tucked inside it, so one file restores everything.
+    exportDb() {
+      srv.db.saveNow();
+      const d = new SQL.Database(srv.db.exportBytes());
+      try {
+        d.run('CREATE TABLE IF NOT EXISTS backup_files (path TEXT PRIMARY KEY, data BLOB)');
+        const st = d.prepare('INSERT OR REPLACE INTO backup_files (path, data) VALUES (?, ?)');
+        for (const [p, b] of fs._files) if (p.startsWith('/data/photos/')) st.run([p, b]);
+        st.free();
+        return d.export();
+      } finally { d.close(); }
+    },
+    standalone: STANDALONE,
+    testMode: TEST,
+    ...(STANDALONE ? {} : { enterTest(shop) { try { localStorage.setItem('sim_test_seed', JSON.stringify(shop || {})); localStorage.setItem('sim_test_mode', '1'); } catch {} srv.db.saveNow(); setTimeout(() => location.reload(), 300); },
+    exitTest() { try { localStorage.removeItem('sim_test_mode'); } catch {} location.hash = '#/'; location.reload(); },
+    async resetTest() {
+      store.close();
+      await new Promise(res => { const r = indexedDB.deleteDatabase(DB_NAME); r.onsuccess = r.onerror = r.onblocked = () => res(); });
+      location.hash = '#/'; location.reload();
+    } }),
+    // Saved automatic daily copies (newest first), for restoring if something goes wrong.
+    async listAutoBackups() {
+      const keys = await tx(store, 'kv', 'readonly', s => s.getAllKeys());
+      return keys.filter(k => String(k).startsWith('backup-')).map(k => String(k).slice(7)).sort().reverse();
+    },
+    async restoreAutoBackup(day) {
+      const bytes = await tx(store, 'kv', 'readonly', s => s.get('backup-' + day));
+      if (!bytes) throw new Error('That copy is gone.');
+      return this.importDb(new Uint8Array(bytes));
+    },
+    async importDb(bytes) {
+      // Check it really is a Shop Invoice Manager backup before touching anything.
+      let d;
+      try { d = new SQL.Database(bytes); } catch { throw new Error('not a backup'); }
+      let files = null, clean;
+      try {
+        const t = d.exec("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('invoices','customers','settings')");
+        if (!t.length || t[0].values.length < 3) throw new Error('not a backup');
+        const hasFiles = d.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='backup_files'").length > 0;
+        if (hasFiles) { const r = d.exec('SELECT path, data FROM backup_files'); files = r.length ? r[0].values : []; d.run('DROP TABLE backup_files'); }
+        clean = d.export();
+      } catch (e) { throw new Error('not a backup'); } finally { d.close(); }
+      await writing;
+      if (files) await tx(store, 'files', 'readwrite', s => { s.clear(); for (const [p, b] of files) if (String(p).startsWith('/data/photos/')) s.put(b, p); });
+      await tx(store, 'kv', 'readwrite', s => s.put(clean, 'db'));
+      location.reload();
+    }
+  };
+}
+window.SIM_READY = boot().catch(e => { document.body.innerHTML = '<pre style="padding:20px;white-space:pre-wrap">Couldn’t start: ' + (e && e.stack || e) + '</pre>'; throw e; });

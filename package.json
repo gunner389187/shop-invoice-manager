@@ -1,7 +1,7 @@
 {
   "name": "shop-invoice-manager",
   "productName": "Shop Invoice Manager",
-  "version": "1.8.1",
+  "version": "1.9.1",
   "description": "Invoices, repair orders, inspections and service reminders for an independent auto repair shop. Runs on your own computer, works on your phone, syncs over shop Wi-Fi.",
   "main": "main.js",
   "author": "Shop Invoice Manager",
@@ -11,7 +11,8 @@
     "server": "node server/standalone.js",
     "build:phone": "node mobile/build.js",
     "dist": "electron-builder --win nsis",
-    "dist:zip": "electron-builder --win zip --x64"
+    "dist:zip": "electron-builder --win zip --x64",
+    "build:android-web": "node mobile/build.js && node -e \"require('fs').copyFileSync('dist-mobile/Shop-Invoice-Manager-Android.html','android/app/src/main/assets/www/index.html')\""
   },
   "dependencies": {
     "bonjour-service": "^1.4.4",
@@ -20,8 +21,10 @@
     "sql.js": "^1.13.0"
   },
   "devDependencies": {
+    "buffer": "^6.0.3",
     "electron": "^45.0.0",
-    "electron-builder": "^26.0.0"
+    "electron-builder": "^26.0.0",
+    "esbuild": "^0.28.2"
   },
   "build": {
     "appId": "com.shop.invoicemanager",

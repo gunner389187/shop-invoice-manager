@@ -1,0 +1,440 @@
+package ca.adautocare.shopinvoice;
+
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.graphics.Color;
+import android.graphics.Insets;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.print.PdfMaker;
+import android.print.PrintAttributes;
+import android.print.PrintManager;
+import android.provider.MediaStore;
+import android.util.Base64;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.webkit.JavascriptInterface;
+import android.webkit.MimeTypeMap;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.Toast;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Shop Invoice Manager for Android.
+ *
+ * The whole app (the same code as the Windows version) lives in one web page bundled in assets/www.
+ * It is served from https://appassets.androidplatform.net so the page gets a secure, permanent origin:
+ * its data is kept in the phone's IndexedDB storage for that origin and survives app updates.
+ * This class fills in what a plain web page can't do on a phone: camera and gallery pictures,
+ * saving files to Downloads, printing, sharing PDFs, opening Mail and Messages, and the back button.
+ */
+public class MainActivity extends Activity {
+    static final String HOST = "appassets.androidplatform.net";
+    static final String START_URL = "https://" + HOST + "/index.html";
+    private static final int REQ_FILE = 41;
+
+    private WebView web;
+    private FrameLayout root;
+    private ValueCallback<Uri[]> fileCallback;
+    private Uri cameraUri;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        Window w = getWindow();
+        // Draw behind the status and navigation bars (Android 15 requires it); we pad the page ourselves below.
+        if (Build.VERSION.SDK_INT >= 30) {
+            w.setDecorFitsSystemWindows(false);
+        } else {
+            w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
+
+        root = new FrameLayout(this);
+        web = new WebView(this);
+        root.addView(web, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(root);
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets i = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                v.setPadding(i.left, i.top, i.right, i.bottom);
+                return WindowInsets.CONSUMED;
+            }
+            v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            return insets.consumeSystemWindowInsets();
+        });
+
+        if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) WebView.setWebContentsDebuggingEnabled(true);
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setDatabaseEnabled(true);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(true);
+        s.setSupportZoom(false);
+        s.setSupportMultipleWindows(false);
+        // Lets the page (served over https) reach the shop computer over plain http on the local Wi-Fi for syncing.
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        s.setUserAgentString(s.getUserAgentString() + " ShopInvoiceAndroid/" + versionName());
+        web.addJavascriptInterface(new Bridge(), "AndroidApp");
+        web.setWebViewClient(new Client());
+        web.setWebChromeClient(new Chrome());
+
+        if (state != null) web.restoreState(state);
+        if (web.getUrl() == null) web.loadUrl(START_URL);
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        web.saveState(out);
+    }
+
+    @Override
+    protected void onResume() { super.onResume(); web.onResume(); }
+
+    @Override
+    protected void onPause() {
+        // Write any unsaved changes to the phone's storage right away, in case Android closes the app.
+        web.evaluateJavascript("(window.__appPause || window.__flushNow || function () {})()", null);
+        web.onPause();
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (web != null) { root.removeView(web); web.destroy(); }
+        super.onDestroy();
+    }
+
+    /** Back closes an open pop-up first, then goes back a screen, then leaves the app. */
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        web.evaluateJavascript("(window.__androidBack && window.__androidBack()) || false", value -> {
+            if ("true".equals(value)) return;
+            if (web.canGoBack()) web.goBack();
+            else finish();
+        });
+    }
+
+    private String versionName() {
+        try {
+            PackageInfo p = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return p.versionName;
+        } catch (Exception e) { return "?"; }
+    }
+
+    private void toast(String msg) { runOnUiThread(() -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show()); }
+
+    private static String safeName(String name) {
+        String n = name == null ? "" : name.replaceAll("[^\\w .()-]", "_").trim();
+        return n.isEmpty() ? "file" : n;
+    }
+
+    private void open(Intent i) {
+        try { startActivity(i); } catch (ActivityNotFoundException e) { toast("No app on this phone can open that."); }
+    }
+
+    // ---------------------------------------------------------------- page loading
+    private class Client extends WebViewClient {
+        @Override
+        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
+            Uri u = req.getUrl();
+            if (!HOST.equals(u.getHost())) return null;
+            String path = u.getPath();
+            if (path == null || path.equals("/") || path.isEmpty()) path = "/index.html";
+            if (path.contains("..")) return notFound();
+            try {
+                InputStream in = getAssets().open("www" + path);
+                String ext = MimeTypeMap.getFileExtensionFromUrl(path);
+                String mime = "html".equals(ext) ? "text/html" : MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+                WebResourceResponse r = new WebResourceResponse(mime == null ? "application/octet-stream" : mime, "UTF-8", in);
+                r.setResponseHeaders(Collections.singletonMap("Cache-Control", "no-cache"));
+                return r;
+            } catch (IOException e) {
+                return notFound();
+            }
+        }
+
+        private WebResourceResponse notFound() {
+            return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", Collections.<String, String>emptyMap(), null);
+        }
+
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+            Uri u = req.getUrl();
+            String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase();
+            if (HOST.equals(u.getHost())) return false;
+            switch (scheme) {
+                case "mailto":
+                    open(new Intent(Intent.ACTION_SENDTO, u));
+                    return true;
+                case "sms":
+                case "smsto": {
+                    // sms:5551234567?body=Hello  ->  Messages with the text filled in
+                    String s = u.toString();
+                    int q = s.indexOf('?');
+                    String number = s.substring(s.indexOf(':') + 1, q < 0 ? s.length() : q);
+                    Intent i = new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + number));
+                    String body = q < 0 ? null : Uri.parse("x://y" + s.substring(q)).getQueryParameter("body");
+                    if (body != null) i.putExtra("sms_body", body);
+                    open(i);
+                    return true;
+                }
+                case "tel":
+                    open(new Intent(Intent.ACTION_DIAL, u));
+                    return true;
+                default:
+                    // Any other web address opens in the phone's browser.
+                    open(new Intent(Intent.ACTION_VIEW, u));
+                    return true;
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- picking pictures and files
+    private class Chrome extends WebChromeClient {
+        @Override
+        public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+            if (fileCallback != null) fileCallback.onReceiveValue(null);
+            fileCallback = callback;
+            cameraUri = null;
+
+            String[] types = params.getAcceptTypes();
+            boolean images = false;
+            for (String t : types) if (t != null && t.startsWith("image")) images = true;
+
+            boolean onlyImages = images;
+            for (String t : types) if (t != null && !t.isEmpty() && !t.startsWith("image")) onlyImages = false;
+            // Backup files (.db) have no standard type, so anything that isn't only pictures opens the full file picker.
+            Intent pick = new Intent(Intent.ACTION_GET_CONTENT).setType(onlyImages ? "image/*" : "*/*");
+            pick.addCategory(Intent.CATEGORY_OPENABLE);
+            if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+
+            Intent chooser = Intent.createChooser(pick, images ? "Add a picture" : "Choose a file");
+            if (images) {
+                // Offer the camera next to the gallery, e.g. for inspection photos.
+                File photo = new File(SharedFiles.dir(MainActivity.this), "camera-" + System.currentTimeMillis() + ".jpg");
+                cameraUri = SharedFiles.uriFor(photo);
+                Intent cam = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                cam.putExtra(MediaStore.EXTRA_OUTPUT, cameraUri);
+                cam.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                cam.setClipData(ClipData.newRawUri("photo", cameraUri));
+                chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[]{cam});
+            }
+            try {
+                startActivityForResult(chooser, REQ_FILE);
+            } catch (ActivityNotFoundException e) {
+                fileCallback = null;
+                toast("No app on this phone can pick files.");
+                return false;
+            }
+            return true;
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != REQ_FILE || fileCallback == null) return;
+        Uri[] picked = null;
+        if (result == RESULT_OK) {
+            List<Uri> list = new ArrayList<>();
+            if (data != null && data.getClipData() != null) {
+                ClipData c = data.getClipData();
+                for (int i = 0; i < c.getItemCount(); i++) if (c.getItemAt(i).getUri() != null) list.add(c.getItemAt(i).getUri());
+            }
+            if (list.isEmpty() && data != null && data.getData() != null) list.add(data.getData());
+            if (list.isEmpty() && cameraUri != null) {
+                File f = SharedFiles.fileFor(this, cameraUri);
+                if (f != null && f.length() > 0) list.add(cameraUri);
+            }
+            if (!list.isEmpty()) picked = list.toArray(new Uri[0]);
+        }
+        fileCallback.onReceiveValue(picked);
+        fileCallback = null;
+    }
+
+    // ---------------------------------------------------------------- what the page can ask for
+    private class Bridge {
+        @JavascriptInterface
+        public String version() { return versionName(); }
+
+        @JavascriptInterface
+        public void toast(String msg) { MainActivity.this.toast(msg); }
+
+        // Files from the page arrive in pieces (a backup with photos can be tens of MB): begin, append..., finish.
+        private final Map<String, FileOutputStream> open = new HashMap<>();
+        private final Map<String, File> files = new HashMap<>();
+
+        @JavascriptInterface
+        public synchronized String fileBegin(String name) {
+            try {
+                File f = new File(SharedFiles.dir(MainActivity.this), safeName(name));
+                String id = UUID.randomUUID().toString();
+                open.put(id, new FileOutputStream(f));
+                files.put(id, f);
+                return id;
+            } catch (IOException e) { return ""; }
+        }
+
+        @JavascriptInterface
+        public synchronized boolean fileAppend(String id, String base64) {
+            FileOutputStream os = open.get(id);
+            if (os == null) return false;
+            try { os.write(Base64.decode(base64, Base64.DEFAULT)); return true; }
+            catch (Exception e) { return false; }
+        }
+
+        /** action "save": into Downloads/Shop Invoices. action "share": the share sheet. Returns "ok:<where>" or "error:<why>". */
+        @JavascriptInterface
+        public synchronized String fileFinish(String id, String action, String mime, String subject, String text) {
+            FileOutputStream os = open.remove(id);
+            File f = files.remove(id);
+            if (os == null || f == null) return "error:Nothing to save";
+            try { os.close(); } catch (IOException e) { return "error:" + e.getMessage(); }
+            String type = mime == null || mime.isEmpty() ? "application/octet-stream" : mime;
+            if ("share".equals(action)) {
+                runOnUiThread(() -> shareUri(SharedFiles.uriFor(f), type, null, subject, text, "Send " + f.getName()));
+                return "ok:shared";
+            }
+            return saveToDownloads(f, type);
+        }
+
+        /** Opens Android's print screen for what's on screen (it includes "Save as PDF"). */
+        @JavascriptInterface
+        public void print(String jobName) {
+            runOnUiThread(() -> printNow(jobName));
+        }
+
+        /** Turns what's on screen into a PDF and opens the share sheet (or the email app when "to" is given). */
+        @JavascriptInterface
+        public void sharePdf(String fileName, String to, String subject, String text) {
+            runOnUiThread(() -> {
+                File out = new File(SharedFiles.dir(MainActivity.this), safeName(fileName.endsWith(".pdf") ? fileName : fileName + ".pdf"));
+                PrintAttributes attrs = new PrintAttributes.Builder()
+                        .setMediaSize(PrintAttributes.MediaSize.NA_LETTER)
+                        .setResolution(new PrintAttributes.Resolution("pdf", "pdf", 300, 300))
+                        .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
+                        .build();
+                boolean started = PdfMaker.make(web.createPrintDocumentAdapter(fileName), attrs, out, ok -> runOnUiThread(() -> {
+                    if (ok) {
+                        shareUri(SharedFiles.uriFor(out), "application/pdf", to, subject, text, to == null || to.isEmpty() ? "Share invoice" : "Send invoice");
+                    } else {
+                        MainActivity.this.toast("Couldn't make the PDF here. Choose Save as PDF on the next screen.");
+                        printNow(fileName);
+                    }
+                }));
+                if (!started) {
+                    MainActivity.this.toast("Choose Save as PDF on the next screen, then share it.");
+                    printNow(fileName);
+                }
+            });
+        }
+
+        /** Matches the status and navigation bars to the app's light or dark look. */
+        @JavascriptInterface
+        public void setBars(boolean dark, String color) {
+            runOnUiThread(() -> {
+                try { root.setBackgroundColor(Color.parseColor(color)); } catch (Exception ignored) {}
+                if (Build.VERSION.SDK_INT >= 30) {
+                    WindowInsetsController c = getWindow().getInsetsController();
+                    if (c != null) {
+                        int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                        c.setSystemBarsAppearance(dark ? 0 : light, light);
+                    }
+                } else {
+                    View d = getWindow().getDecorView();
+                    int f = d.getSystemUiVisibility();
+                    int light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                    d.setSystemUiVisibility(dark ? (f & ~light) : (f | light));
+                }
+            });
+        }
+    }
+
+    private String saveToDownloads(File f, String mime) {
+        try (InputStream in = new FileInputStream(f)) {
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentResolver cr = getContentResolver();
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.MediaColumns.DISPLAY_NAME, f.getName());
+                v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+                v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Shop Invoices");
+                Uri uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                if (uri == null) return "error:Couldn't create the file";
+                try (OutputStream out = cr.openOutputStream(uri)) {
+                    if (out == null) return "error:Couldn't open the file";
+                    copy(in, out);
+                }
+                return "ok:Downloads › Shop Invoices";
+            }
+            File dir = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "Shop Invoices");
+            if (!dir.exists() && !dir.mkdirs()) return "error:Couldn't make the folder";
+            try (OutputStream out = new FileOutputStream(new File(dir, f.getName()))) { copy(in, out); }
+            return "ok:" + dir.getAbsolutePath();
+        } catch (Exception e) {
+            return "error:" + e.getMessage();
+        } finally {
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        }
+    }
+
+    private static void copy(InputStream in, OutputStream out) throws IOException {
+        byte[] buf = new byte[64 * 1024];
+        int n;
+        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+    }
+
+    private void printNow(String jobName) {
+        PrintManager pm = (PrintManager) getSystemService(PRINT_SERVICE);
+        if (pm == null) { toast("Printing isn't available on this phone."); return; }
+        String job = jobName == null || jobName.isEmpty() ? "Invoice" : jobName;
+        pm.print(job, web.createPrintDocumentAdapter(job),
+                new PrintAttributes.Builder().setMediaSize(PrintAttributes.MediaSize.NA_LETTER).build());
+    }
+
+    private void shareUri(Uri uri, String mime, String to, String subject, String text, String title) {
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType(mime == null || mime.isEmpty() ? "application/octet-stream" : mime);
+        send.putExtra(Intent.EXTRA_STREAM, uri);
+        if (to != null && !to.isEmpty()) send.putExtra(Intent.EXTRA_EMAIL, new String[]{to});
+        if (subject != null && !subject.isEmpty()) send.putExtra(Intent.EXTRA_SUBJECT, subject);
+        if (text != null && !text.isEmpty()) send.putExtra(Intent.EXTRA_TEXT, text);
+        send.setClipData(ClipData.newRawUri(subject == null ? "file" : subject, uri));
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        open(Intent.createChooser(send, title));
+    }
+}

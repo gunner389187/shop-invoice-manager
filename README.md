@@ -6,7 +6,7 @@ It runs on the shop computer, so there's no monthly fee and no internet needed. 
 ![The Shop Invoice Manager home screen in light and dark mode](docs/screenshots/light-dark.png)
 
 <p align="center">
-  <a href="../../releases/latest"><b>⬇ Download for Windows</b></a> &nbsp;·&nbsp;
+  <a href="../../releases/latest"><b>⬇ Download for Windows or Android</b></a> &nbsp;·&nbsp;
   <a href="#how-a-job-flows-through-the-shop">See how it works</a> &nbsp;·&nbsp;
   <a href="#getting-started">Getting started</a>
 </p>
@@ -18,13 +18,14 @@ It runs on the shop computer, so there's no monthly fee and no internet needed. 
 | Feature | What it means for you |
 |---|---|
 | 🧾 **Write estimates and invoices** | Add labour, parts and fees. Tax, totals and profit work themselves out. |
+| 🏷️ **Flat-rate services** | Save jobs you always charge one price for, like an oil change package or a tire swap, then add them in one tap. |
 | 🔧 **Track every job** | Each job moves through Estimate → Approved → In progress → Invoiced, so you always know what's on the floor. |
 | 🔍 **Find anyone fast** | One search box finds customers by name or phone, and vehicles by plate, VIN or invoice number. |
 | ✅ **Do vehicle inspections** | Mark each item good, soon or now, add notes and photos, and turn problems into quote lines with one tap. |
 | ✉️ **Email or text invoices** | Send a PDF invoice by email, or a text with the total. |
 | 🔔 **Remind customers about service** | The app sees who's due for an oil change or other service and lists them for you. |
 | 🎨 **Professional PDFs** | Eight invoice styles with your logo. |
-| 📱 **Works on your phone** | Look up invoices from any phone on the shop Wi-Fi, or keep a full copy on the phone that syncs. |
+| 📱 **Android app** | A standalone app for your phone, like a Samsung Galaxy S23. Everything stays on the phone. It takes photos, emails PDF invoices and backs up to your email or Google Drive. |
 | 💾 **Your data stays yours** | Everything is stored on your computer, with an automatic backup every day. |
 | 🧪 **Test mode** | Practise on made-up customers and invoices without touching real records. |
 
@@ -40,9 +41,16 @@ Search by name, phone number, plate or VIN. If they're new, add them and their v
 
 ### 2. Write up the repair order
 
-Add labour, parts and fees. Your labour rate and parts markup fill in for you, and the tax is worked out automatically. Tap a step at the top to move the job from **Estimate** to **Approved** to **In progress**.
+Tap **+ Service** for a flat-rate job, or add labour, parts and fees one by one. Your labour rate and parts markup fill in for you, and the tax is worked out automatically. Tap a step at the top to move the job from **Estimate** to **Approved** to **In progress**.
 
-![A repair order with labour and parts lines](docs/screenshots/repair-order.png)
+![A repair order with labour, parts and a flat-rate service](docs/screenshots/repair-order.png)
+
+**Flat-rate services.** Many jobs have one set price. Save them once in **Settings → Flat-rate services**, with a price, a line about what's included, and your cost if you want to track profit. Then add one to any order in a single tap. The "what's included" line prints under it on the invoice.
+
+<p>
+  <img src="docs/screenshots/service-picker.png" width="49%" alt="Picking a saved flat-rate service on a repair order">
+  <img src="docs/screenshots/settings-services.png" width="49%" alt="The Flat-rate services settings page">
+</p>
 
 ### 3. Inspect the vehicle
 
@@ -74,10 +82,20 @@ Pick a style for every invoice, or switch styles for a single invoice when you p
 
 ## On your phone
 
-There are two ways to use it on a phone or tablet:
+**The Android app** (for phones like the Samsung Galaxy S23) is the whole shop in your pocket, as a standalone app. All your records stay on the phone, it works with no internet, and nothing is sent anywhere unless you choose to. It also:
 
-- **Just look things up.** Turn on phone access in Settings and set a PIN. Then open the address it shows in your phone's browser while on the shop Wi-Fi. Nothing is stored on the phone.
-- **Keep a full copy.** The phone version keeps its own copy of everything, so it works without Wi-Fi. When it's back on the shop network, it swaps changes with the shop computer. A second computer at the front desk can do the same.
+- uses the camera for inspection photos
+- emails invoices with the PDF already attached
+- prints, or shares a PDF of any invoice
+- sends a one-file backup, photos included, to Gmail or Google Drive, and reminds you when one is due
+- handles a full shop's worth of records: 5,000 invoices open in well under a second
+
+Download the APK from the [Releases page](../../releases/latest). There are install steps in [android/README.md](android/README.md).
+
+**Other phones and tablets** can also:
+
+- **Just look things up.** Turn on phone access in Settings and set a PIN. Then open the address it shows in the phone's browser while on the shop Wi-Fi. Nothing is stored on the phone.
+- **Use the phone page.** It's the same app in a web page. It keeps its own copy and can sync with the Windows app. A second computer at the front desk can sync the same way.
 
 ![The app on a phone: home screen, a repair order and Settings](docs/screenshots/phone.png)
 
@@ -89,6 +107,7 @@ Settings is a short menu in plain words. Each topic opens its own page:
 
 - Shop details & logo
 - Prices & taxes
+- Flat-rate services
 - How invoices look
 - Email & text messages
 - Service reminder rules
@@ -140,7 +159,10 @@ npm run server         # run without a window, e.g. on a spare mini PC
 npm run build:phone    # build the single-file phone version into dist-mobile/
 npm run dist           # build the Windows installer (run this on Windows)
 npm run dist:zip       # build the portable Windows zip
+npm run build:android-web   # put the app page into the Android project (then open android/ in Android Studio)
 ```
+
+GitHub builds the **Android APK** automatically (see `.github/workflows/android.yml`). Every push makes one, and pushing a tag like `v1.9.0` adds it to that release.
 
 **How it's made**
 
@@ -148,6 +170,7 @@ npm run dist:zip       # build the portable Windows zip
 - **SQLite** through sql.js (WebAssembly), so there are no native modules to compile.
 - Plain HTML, CSS and JavaScript in `public/`. The desktop window and phones load the same pages.
 - The **phone version** is the same server code bundled with esbuild into a single HTML file, with data stored in IndexedDB.
+- The **Android app** loads that page from inside the APK and adds a small JavaScript bridge (`window.AndroidApp`) for things a web page can't do on its own.
 - **Sync** connects devices to one main computer. Devices pair with a 6-digit code, find each other with mDNS on the local network, and the most recent change wins.
 - **Security:** requests from the shop computer itself are trusted. Every other device signs in with a PIN, stored as a salted scrypt hash. Email and Twilio passwords are encrypted with Windows DPAPI.
 - **Outside services:** VIN lookup uses the free NHTSA vPIC service. Email goes through your own email account (SMTP), and texts go through Twilio.
@@ -158,6 +181,8 @@ npm run dist:zip       # build the portable Windows zip
 | `server/` | Database, API, sync, messaging, demo data for test mode |
 | `public/` | The app's screens, styles, invoice styles and fonts |
 | `mobile/` | The build script and stand-ins that turn the app into a single phone HTML file |
+| `android/` | The Android app: a small Java shell that adds the camera, file saving, PDFs, printing and sharing |
+| `.github/workflows/` | Builds the Android APK on GitHub |
 
 </details>
 

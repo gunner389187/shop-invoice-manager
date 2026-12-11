@@ -1,0 +1,9 @@
+{
+  "name": "Shop Invoice Manager",
+  "short_name": "Invoices",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F3F4F6",
+  "theme_color": "#16181D",
+  "icons": [{ "src": "icon.png", "sizes": "256x256", "type": "image/png" }]
+}

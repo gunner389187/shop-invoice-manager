@@ -10,3 +10,10 @@ test-mode/
 .DS_Store
 Thumbs.db
 npm-debug.log*
+# Android build output (the app page is copied in by `npm run build:android-web`)
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/www/index.html
+*.apk

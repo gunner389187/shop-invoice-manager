@@ -1,0 +1,52 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Version comes from the main package.json so the phone and Windows apps always match.
+def pkg = new groovy.json.JsonSlurper().parse(file('../../package.json'))
+def parts = pkg.version.tokenize('.').collect { it as int }
+
+android {
+    namespace 'ca.adautocare.shopinvoice'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'ca.adautocare.shopinvoice'
+        minSdk 26
+        targetSdk 35
+        versionCode parts[0] * 10000 + parts[1] * 100 + parts[2]
+        versionName pkg.version
+    }
+
+    signingConfigs {
+        // One shared key so each new build installs over the last one.
+        // To use your own private key, set the ANDROID_KEYSTORE_* secrets in GitHub (see android/README.md).
+        shared {
+            def ks = System.getenv('ANDROID_KEYSTORE_FILE')
+            storeFile ks ? file(ks) : file('../shared.keystore')
+            storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD') ?: 'shopinvoice'
+            keyAlias System.getenv('ANDROID_KEY_ALIAS') ?: 'shopinvoice'
+            keyPassword System.getenv('ANDROID_KEY_PASSWORD') ?: 'shopinvoice'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.shared
+        }
+        debug {
+            signingConfig signingConfigs.shared
+        }
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
