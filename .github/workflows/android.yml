@@ -34,7 +34,9 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: android-actions/setup-android@v3
+      # GitHub's Ubuntu machines already have the Android SDK (ANDROID_HOME); Gradle fetches anything else it needs.
+      - name: Check the Android SDK
+        run: echo "Android SDK at $ANDROID_HOME" && ls "$ANDROID_HOME/platforms" | tail -3
 
       - uses: gradle/actions/setup-gradle@v4
         with:
