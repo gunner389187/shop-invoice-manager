@@ -1,0 +1,49 @@
+name: Windows app
+
+# Builds the portable Windows zip on GitHub's computers.
+# - Every push to main: the zip is attached to the run under "Artifacts".
+# - Pushing a version tag like v1.9.1: the zip is also added to that release on the Releases page.
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  zip:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Build the Windows zip
+        run: npx electron-builder --win zip --x64 --publish never
+
+      - name: Name the zip
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          mkdir -p out
+          cp dist/*-win.zip "out/Shop-Invoice-Manager-$VERSION-Windows.zip"
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shop-Invoice-Manager-Windows
+          path: out/*.zip
+
+      - name: Add the zip to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/*.zip
