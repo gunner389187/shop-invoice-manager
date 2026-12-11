@@ -35,7 +35,9 @@ jobs:
           VERSION=$(node -p "require('./package.json').version")
           mkdir -p out
           cp dist/*-win.zip "out/Shop-Invoice-Manager-$VERSION-Windows.zip"
-          ls -l out
+          # Same file without the version, so .../releases/latest/download/Shop-Invoice-Manager-Windows.zip always gives the newest one.
+          mkdir -p latest && cp "out/Shop-Invoice-Manager-$VERSION-Windows.zip" latest/Shop-Invoice-Manager-Windows.zip
+          ls -l out latest
 
       - uses: actions/upload-artifact@v4
         with:
@@ -46,4 +48,6 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: out/*.zip
+          files: |
+            out/*.zip
+            latest/*.zip

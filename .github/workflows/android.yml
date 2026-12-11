@@ -63,7 +63,9 @@ jobs:
           VERSION=$(node -p "require('./package.json').version")
           mkdir -p out
           cp android/app/build/outputs/apk/release/app-release.apk "out/Shop-Invoice-Manager-$VERSION-Android.apk"
-          ls -l out
+          # Same file without the version, so .../releases/latest/download/Shop-Invoice-Manager-Android.apk always gives the newest one.
+          mkdir -p latest && cp "out/Shop-Invoice-Manager-$VERSION-Android.apk" latest/Shop-Invoice-Manager-Android.apk
+          ls -l out latest
 
       - uses: actions/upload-artifact@v4
         with:
@@ -74,4 +76,6 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: out/*.apk
+          files: |
+            out/*.apk
+            latest/*.apk
