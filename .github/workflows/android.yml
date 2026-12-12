@@ -2,13 +2,19 @@ name: Android app
 
 # Builds the Android app (APK) on GitHub's computers.
 # - Every push to main: the APK is attached to the run under "Artifacts".
-# - Pushing a version tag like v1.9.0: the APK is also added to that release on the Releases page.
+# - Publishing a release (tag like 1.10.1 or v1.10.1): the APK is also added to that release on the Releases page.
 # - You can also start it by hand from the Actions tab ("Run workflow").
 on:
   push:
     branches: [main, master]
-    tags: ['v*']
+    tags: ['v*', '[0-9]*']
+  # "Run workflow" on the Actions tab. Type a release's tag (e.g. 1.10.1) to build and add the file to that release.
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Add the file to this release (its tag, e.g. 1.10.1). Leave empty to just build.'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -73,9 +79,10 @@ jobs:
           path: out/*.apk
 
       - name: Add the APK to the release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/') || github.event.inputs.release_tag != ''
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.event.inputs.release_tag || github.ref_name }}
           files: |
             out/*.apk
             latest/*.apk
