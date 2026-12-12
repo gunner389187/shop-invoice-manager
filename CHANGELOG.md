@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.10.1
+
+**Text the invoice as a picture.** On the Android app, texting a customer now attaches a picture of the invoice by default (one per page). Pictures arrive on any phone, while many carriers and iPhones won't take a PDF in a text. You can still choose *As a PDF* or *Text only*.
+
+**Steadier sync on Android.** The Android app now connects to the shop computer itself, instead of going through its built-in browser. Newer Android versions can block a browser from talking to devices on the local Wi-Fi, so this keeps sync working. VIN lookups use the same route.
+
+**Polish.**
+- **Blank details in messages.** A sentence whose detail is missing is left out. With no shop phone set, "Questions? Call ." no longer appears.
+- **Double full stop.** Shop names ending in a full stop no longer show "Ltd..".
+- **Phone sync screen.** It explains that the phone and shop computer each keep a full copy, and backs each other up.
+- **Can't reach the shop computer.** The message now says what to check.
+
 ## 1.10.0
 
 **Sync between the PC and the Android app.** Both keep a complete copy of every invoice, customer, vehicle and photo, so each can be searched on its own, even with no internet, and each is a backup of the other.

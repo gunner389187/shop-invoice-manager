@@ -8,12 +8,16 @@ import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.pdf.PdfRenderer;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.ParcelFileDescriptor;
 import android.print.PdfMaker;
 import android.print.PrintAttributes;
 import android.print.PrintManager;
@@ -42,12 +46,17 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Iterator;
 import java.util.UUID;
+
+import org.json.JSONObject;
 
 /**
  * Shop Invoice Manager for Android.
@@ -338,6 +347,54 @@ public class MainActivity extends Activity {
             return saveToDownloads(f, type);
         }
 
+        /**
+         * Web requests to other addresses (the shop computer on the Wi-Fi, the VIN lookup) are made here by Android
+         * rather than by the page, so the browser engine's rules about local-network and cross-site requests
+         * can't get in the way. The answer comes back through window.__httpDone(id, status, type, base64, error).
+         */
+        @JavascriptInterface
+        public void http(String id, String method, String url, String headersJson, String bodyBase64) {
+            new Thread(() -> {
+                int status = 0;
+                String type = "", body = "", error = "";
+                HttpURLConnection c = null;
+                try {
+                    c = (HttpURLConnection) new URL(url).openConnection();
+                    c.setConnectTimeout(8000);
+                    c.setReadTimeout(180000);
+                    c.setRequestMethod(method == null || method.isEmpty() ? "GET" : method);
+                    c.setUseCaches(false);
+                    if (headersJson != null && !headersJson.isEmpty()) {
+                        JSONObject h = new JSONObject(headersJson);
+                        for (Iterator<String> it = h.keys(); it.hasNext(); ) { String k = it.next(); c.setRequestProperty(k, h.optString(k)); }
+                    }
+                    if (bodyBase64 != null && !bodyBase64.isEmpty()) {
+                        byte[] bytes = Base64.decode(bodyBase64, Base64.DEFAULT);
+                        c.setDoOutput(true);
+                        c.setFixedLengthStreamingMode(bytes.length);
+                        try (OutputStream os = c.getOutputStream()) { os.write(bytes); }
+                    }
+                    status = c.getResponseCode();
+                    type = c.getContentType() == null ? "" : c.getContentType();
+                    InputStream in = status >= 400 ? c.getErrorStream() : c.getInputStream();
+                    if (in != null) {
+                        try (InputStream is = in; java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream()) {
+                            copy(is, bo);
+                            body = Base64.encodeToString(bo.toByteArray(), Base64.NO_WRAP);
+                        }
+                    }
+                } catch (Exception e) {
+                    status = 0;
+                    error = e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
+                } finally {
+                    if (c != null) c.disconnect();
+                }
+                String js = "window.__httpDone && window.__httpDone(" + JSONObject.quote(id) + "," + status + "," + JSONObject.quote(type) + ","
+                        + JSONObject.quote(body) + "," + JSONObject.quote(error) + ")";
+                runOnUiThread(() -> web.evaluateJavascript(js, null));
+            }).start();
+        }
+
         /** Opens Android's print screen for what's on screen (it includes "Save as PDF"). */
         @JavascriptInterface
         public void print(String jobName) {
@@ -369,6 +426,8 @@ public class MainActivity extends Activity {
                     if (!ok) {
                         MainActivity.this.toast("Couldn't make the PDF here. Choose Save as PDF on the next screen.");
                         printNow(name);
+                    } else if ("sms-image".equals(channel)) {
+                        textImages(out, to, text);
                     } else if ("sms".equals(channel)) {
                         textPdf(SharedFiles.uriFor(out), to, text);
                     } else if ("email".equals(channel)) {
@@ -480,6 +539,59 @@ public class MainActivity extends Activity {
         plain.putExtra("sms_body", text == null ? "" : text);
         toast("Your Messages app can't attach PDFs, so only the text was added. Use Share PDF to send the invoice.");
         open(plain);
+    }
+
+    /**
+     * Turns the invoice PDF into pictures (one per page) and opens the phone's Messages app with them attached.
+     * Pictures arrive on any phone; many carriers and iPhones won't take a PDF in a text.
+     */
+    private void textImages(File pdf, String to, String text) {
+        ArrayList<Uri> pics = new ArrayList<>();
+        try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(pdf, ParcelFileDescriptor.MODE_READ_ONLY);
+             PdfRenderer r = new PdfRenderer(fd)) {
+            String base = pdf.getName().replaceAll("\\.pdf$", "");
+            int pages = Math.min(r.getPageCount(), 4);
+            for (int i = 0; i < pages; i++) {
+                try (PdfRenderer.Page p = r.openPage(i)) {
+                    int w = 1275; // letter page at 150 dpi: sharp on a phone, small enough for a picture message
+                    int h = Math.round(w * (float) p.getHeight() / p.getWidth());
+                    Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                    new Canvas(bmp).drawColor(Color.WHITE);
+                    p.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                    File img = new File(SharedFiles.dir(this), safeName(base + (pages > 1 ? " page " + (i + 1) : "") + ".jpg"));
+                    try (OutputStream os = new FileOutputStream(img)) { bmp.compress(Bitmap.CompressFormat.JPEG, 82, os); }
+                    bmp.recycle();
+                    pics.add(SharedFiles.uriFor(img));
+                }
+            }
+        } catch (Exception e) {
+            pics.clear();
+        }
+        String number = to == null ? "" : to.replaceAll("[^0-9+]", "");
+        if (pics.isEmpty()) {
+            toast("Couldn't make a picture of the invoice, so only the text was added.");
+            Intent plain = new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + number));
+            plain.putExtra("sms_body", text == null ? "" : text);
+            open(plain);
+            return;
+        }
+        Intent send = new Intent(pics.size() == 1 ? Intent.ACTION_SEND : Intent.ACTION_SEND_MULTIPLE);
+        send.setType("image/jpeg");
+        if (pics.size() == 1) send.putExtra(Intent.EXTRA_STREAM, pics.get(0));
+        else send.putParcelableArrayListExtra(Intent.EXTRA_STREAM, pics);
+        send.putExtra("address", number);
+        send.putExtra("sms_body", text == null ? "" : text);
+        send.putExtra(Intent.EXTRA_TEXT, text == null ? "" : text);
+        ClipData clip = ClipData.newRawUri("invoice", pics.get(0));
+        for (int i = 1; i < pics.size(); i++) clip.addItem(new ClipData.Item(pics.get(i)));
+        send.setClipData(clip);
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        String app = Telephony.Sms.getDefaultSmsPackage(this);
+        if (app != null) {
+            send.setPackage(app);
+            try { startActivity(send); return; } catch (ActivityNotFoundException ignored) { send.setPackage(null); }
+        }
+        open(Intent.createChooser(send, "Send invoice"));
     }
 
     private void printNow(String jobName) {

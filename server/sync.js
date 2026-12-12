@@ -236,7 +236,7 @@ function createSync({ db, setting, setSetting, port, photosDir, log = console })
             headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
             body: JSON.stringify({ since: Number(setting('sync_last_pulled')) || 0, device_id: deviceId(), ...local })
           });
-        } catch (e) { throw new Error('Can’t reach the main shop computer (' + (e.name === 'AbortError' ? 'timed out' : 'not on this network?') + ').'); }
+        } catch (e) { throw new Error(e.name === 'AbortError' ? 'The shop computer took too long to answer. It will try again in a minute.' : 'Can’t reach the shop computer right now — is it turned on, and is this device on the shop Wi-Fi? Everything you do is kept and will sync next time.'); }
         finally { clearTimeout(timer); }
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || 'Sync failed (' + res.status + ')');

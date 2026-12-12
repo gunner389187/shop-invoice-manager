@@ -6,7 +6,7 @@ It keeps **its own complete copy** of everything on the phone, so it works anywh
 
 - **Camera and gallery** for inspection photos and your logo
 - **Saving files** (backups, spreadsheets) to *Downloads › Shop Invoices*
-- **Email and text invoices from the business phone**: *Send → Email* opens your email app, and *Send → Text message* opens Messages on the phone's own number. Both attach the invoice PDF and fill in the message, and you tap Send there.
+- **Email and text invoices from the business phone**: *Send → Email* opens your email app with the invoice PDF attached. *Send → Text message* opens Messages on the phone's own number with a picture of the invoice attached, which opens on any phone (or a PDF, or text only). The message is filled in, and you tap Send there.
 - **Share PDF** on any invoice
 - **Printing** through Android's print screen (it also has *Save as PDF*)
 - **Mail, Messages and phone calls** open in the right app

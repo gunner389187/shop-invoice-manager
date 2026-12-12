@@ -847,7 +847,9 @@ async function sendDialog(inv) {
       <div class="field"><label for="sto" id="stoL">Email address</label><input class="input" id="sto" name="to" required></div>
       <div class="field" id="subjF"><label for="ssub">Subject</label><input class="input" id="ssub" name="subject" value="${esc(pv.subject)}"></div>
       <div class="field"><label for="sbody">Message</label><textarea class="input" id="sbody" name="body" rows="6"></textarea></div>
-      ${ANDROID() ? '<label class="check"><input type="checkbox" id="sattach" checked> Attach the invoice PDF</label>' : ''}
+      ${ANDROID() ? `<label class="check" id="attEmail"><input type="checkbox" id="sattach" checked> Attach the invoice PDF</label>
+        <div class="field" id="attSms" hidden><label for="sfmt">Attach the ${inv.status === 'completed' ? 'invoice' : 'estimate'}</label><select class="input" id="sfmt">
+          <option value="image" selected>As a picture (any phone)</option><option value="pdf">As a PDF</option><option value="none">Text only</option></select></div>` : ''}
       <div class="small muted" id="sendNote"></div>
       <div class="actions">
         ${pv.pdf ? `<a class="btn" href="/api/invoices/${inv.id}/pdf?download=1">Download PDF</a>` : ''}
@@ -864,25 +866,29 @@ async function sendDialog(inv) {
         $('#subjF', m).style.display = ch === 'email' ? '' : 'none';
         $('#sbody', m).value = ch === 'email' ? pv.email : pv.sms;
         const ready = PHONE() || (ch === 'email' ? pv.emailReady : pv.smsReady);
-        const pdf = ANDROID() && $('#sattach', m)?.checked;
+        if (ANDROID()) { $('#attEmail', m).hidden = ch !== 'email'; $('#attSms', m).hidden = ch !== 'sms'; }
+        const fmt = ch === 'sms' ? ($('#sfmt', m)?.value || 'image') : ($('#sattach', m)?.checked ? 'pdf' : 'none');
+        const pdf = ANDROID() && fmt !== 'none';
+        const what = fmt === 'image' ? 'a picture of the invoice attached' : 'the invoice PDF attached';
         $('#sendGo', m).disabled = !ready; $('#sendGo', m).textContent = PHONE() ? (ch === 'email' ? (ANDROID() ? 'Open email app' : 'Open Mail') : 'Open Messages') : 'Send';
         $('#sendNote', m).innerHTML = !ready ? `${ch === 'email' ? 'Email' : 'Texting'} isn’t set up yet. ${ME.local ? 'Add it in <a href="#/settings">Settings → Email &amp; text</a>.' : 'Set it up on the shop computer.'}${ch === 'email' && pv.pdf ? ' You can still download the PDF and attach it yourself.' : ''}`
           : PHONE() && ANDROID() ? (ch === 'email'
-              ? `Opens your email app with ${pdf ? 'the invoice PDF attached and ' : ''}this message filled in — check it and tap Send there.`
-              : `Opens Messages on this phone (your business number) with ${pdf ? 'the invoice PDF attached and ' : ''}this text filled in — check it and tap Send there.`)
+              ? `Opens your email app with ${pdf ? what + ' and ' : ''}this message filled in — check it and tap Send there.`
+              : `Opens Messages on this phone (your business number) with ${pdf ? what + ' and ' : ''}this text filled in — check it and tap Send there.${fmt === 'pdf' ? ' Some phones and carriers can’t receive PDFs by text — a picture always gets through.' : ''}`)
           : PHONE() ? `Opens your phone’s ${ch === 'email' ? 'Mail' : 'Messages'} app with this message.${ch === 'email' ? ' To attach a PDF, use Print → Save as PDF and share it.' : ''}`
           : ch === 'email' ? (pv.pdf ? 'The PDF is attached automatically.' : 'PDFs can only be attached when sending from the Windows app.') : 'Texts include the summary only (no PDF).';
       };
       $$('[data-ch]', m).forEach(b => b.addEventListener('click', () => { ch = b.dataset.ch; set(); }));
       $('#sattach', m)?.addEventListener('change', set);
+      $('#sfmt', m)?.addEventListener('change', set);
       $('[data-close]', m).onclick = close;
       $('#sendF', m).onsubmit = async e => {
         e.preventDefault();
         const btn = $('#sendGo', m);
         if (PHONE()) { const f = Object.fromEntries(new FormData(e.target)); close(); if (ME.testMode) return toast(`Test mode: ${ch === 'email' ? 'email' : 'text'} to ${f.to} not sent`);
-          const withPdf = ANDROID() && $('#sattach', m)?.checked;
-          api(`/invoices/${inv.id}/messages/phone`, { method: 'POST', body: { channel: ch, to: f.to, pdf: withPdf } }).catch(() => {});
-          if (withPdf) { try { sessionStorage.setItem('pendingShare', JSON.stringify({ id: inv.id, channel: ch, to: f.to, subject: f.subject || '', text: f.body })); } catch {} location.hash = `#/invoice/${inv.id}/print`; return; }
+          const fmt = !ANDROID() ? 'none' : ch === 'sms' ? ($('#sfmt', m)?.value || 'image') : ($('#sattach', m)?.checked ? 'pdf' : 'none');
+          api(`/invoices/${inv.id}/messages/phone`, { method: 'POST', body: { channel: ch, to: f.to, pdf: fmt !== 'none', format: fmt } }).catch(() => {});
+          if (fmt !== 'none') { try { sessionStorage.setItem('pendingShare', JSON.stringify({ id: inv.id, channel: ch, format: fmt, to: f.to, subject: f.subject || '', text: f.body })); } catch {} location.hash = `#/invoice/${inv.id}/print`; return; }
           openComposer(ch, f.to, f.body, f.subject); return; }
         btn.disabled = true; btn.textContent = 'Sending…';
         try { await api(`/invoices/${inv.id}/send`, { method: 'POST', body: { channel: ch, ...Object.fromEntries(new FormData(e.target)) } }); close(); toast('Sent'); }
@@ -925,8 +931,9 @@ async function renderPrint(id) {
     sessionStorage.removeItem('pendingShare');
     await (document.fonts?.ready || Promise.resolve());
     const file = `${data.doc.isEstimate ? 'Estimate' : 'Invoice'} ${inv.number}.pdf`;
-    toast(pending.channel === 'sms' ? 'Making the PDF and opening Messages…' : 'Making the PDF and opening your email app…');
-    setTimeout(() => window.AndroidApp.sendPdf ? window.AndroidApp.sendPdf(file, pending.channel || 'email', pending.to || '', pending.subject || '', pending.text || '')
+    const channel = pending.channel === 'sms' && pending.format === 'image' ? 'sms-image' : (pending.channel || 'email');
+    toast(pending.channel === 'sms' ? `Making the ${channel === 'sms-image' ? 'picture' : 'PDF'} and opening Messages…` : 'Making the PDF and opening your email app…');
+    setTimeout(() => window.AndroidApp.sendPdf ? window.AndroidApp.sendPdf(file, channel, pending.to || '', pending.subject || '', pending.text || '')
       : window.AndroidApp.sharePdf(file, pending.to || '', pending.subject || '', pending.text || ''), 500);
   }
 }
@@ -1800,10 +1807,10 @@ function syncCard(sy) {
   if (ME.testMode) return `<section class="card pad" id="syncCard"><h2 style="font-size:16px">Sync</h2><div class="small muted" style="margin-top:6px">Sync is turned off in test mode, so practice data never reaches your real computers or phones.</div></section>`;
   if (sy.role === 'client') {
     return `<section class="card pad stack" style="gap:12px" id="syncCard">
-      <h2 style="font-size:16px">Sync between devices</h2>
+      <h2 style="font-size:16px">${PHONE() ? 'Synced with the shop computer' : 'Sync between devices'}</h2>
       <div>This ${PHONE() ? 'phone' : 'computer'} syncs with <strong>${esc(sy.hub_name || sy.hub_url)}</strong> <span class="muted small">(${esc(sy.hub_url)})</span>.</div>
       <div class="small">Last synced: <strong>${esc(ago(sy.last_ok))}</strong>${sy.last_error ? `<div style="color:var(--bad);margin-top:4px">${esc(sy.last_error)}</div>` : ''}</div>
-      <div class="small muted">It syncs automatically every minute while both computers are on the same network (or connected through Tailscale). You can keep working offline; changes catch up next time.</div>
+      <div class="small muted">${PHONE() ? 'This phone and the shop computer each keep a complete copy of every customer, vehicle, invoice and photo — so either one is a backup of the other. It syncs when you open the app and every minute while it’s open and on the shop Wi-Fi. Away from the shop, keep working as normal; everything catches up next time.' : 'It syncs automatically every minute while both computers are on the same network (or connected through Tailscale). You can keep working offline; changes catch up next time.'}</div>
       <div class="row" style="gap:8px"><button class="btn dark" id="syncNow">Sync now</button><button class="btn danger" id="syncOff">Stop syncing</button></div>
     </section>`;
   }

@@ -11,6 +11,48 @@ const { createServer } = require('../server/app');
 // The Android app is a standalone edition: all data stays on the phone, no syncing, no test mode.
 /* global __EDITION__ */
 const STANDALONE = __EDITION__ === 'android';
+
+// Inside the Android app, requests to other addresses (the shop computer on the Wi-Fi, the VIN lookup)
+// are made by Android itself (window.AndroidApp.http), so the browser engine's local-network and
+// cross-site rules can't block syncing. Requests to the app's own pages still use the normal fetch.
+if (typeof window !== 'undefined' && window.AndroidApp && typeof window.AndroidApp.http === 'function') {
+  const pending = new Map();
+  let seq = 0;
+  const toB64 = bytes => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(s); };
+  const fromB64 = b64 => { const s = atob(b64 || ''); const out = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i); return out; };
+  window.__httpDone = (id, status, type, b64, err) => {
+    const p = pending.get(id); if (!p) return;
+    pending.delete(id);
+    if (!status) return p.reject(new TypeError(err || 'Couldn’t connect'));
+    const body = status === 204 || status === 304 ? null : fromB64(b64);
+    p.resolve(new Response(body, { status, headers: type ? { 'Content-Type': type } : {} }));
+  };
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = async (input, init = {}) => {
+    const url = typeof input === 'string' ? input : (input && input.url) || String(input);
+    if (!/^https?:\/\//i.test(url) || url.startsWith(location.origin + '/')) return nativeFetch(input, init);
+    let bytes = null;
+    const b = init.body;
+    if (b != null) {
+      if (typeof b === 'string') bytes = new TextEncoder().encode(b);
+      else if (b instanceof ArrayBuffer) bytes = new Uint8Array(b);
+      else if (ArrayBuffer.isView(b)) bytes = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+      else if (b instanceof Blob) bytes = new Uint8Array(await b.arrayBuffer());
+      else bytes = new TextEncoder().encode(String(b));
+    }
+    const headers = {};
+    new Headers(init.headers || {}).forEach((v, k) => { headers[k] = v; });
+    const id = 'h' + (++seq);
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+      if (init.signal) {
+        if (init.signal.aborted) { pending.delete(id); return reject(new DOMException('Aborted', 'AbortError')); }
+        init.signal.addEventListener('abort', () => { if (pending.delete(id)) reject(new DOMException('Aborted', 'AbortError')); });
+      }
+      window.AndroidApp.http(id, String(init.method || 'GET').toUpperCase(), url, JSON.stringify(headers), bytes ? toB64(bytes) : '');
+    });
+  };
+}
 // Test mode (phone page only) keeps its practice data in a separate store on the phone.
 const lsGet = k => { try { return localStorage.getItem(k); } catch { return null; } };
 const TEST = !STANDALONE && lsGet('sim_test_mode') === '1';

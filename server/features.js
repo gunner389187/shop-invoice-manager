@@ -16,7 +16,14 @@ function registerFeatures(api, ctx) {
   const getSecret = k => { const v = setting(k); if (!v) return ''; try { return secrets.decrypt(v); } catch { return ''; } };
 
   /* ---------------- templates ---------------- */
-  function fill(tpl, vars) { return String(tpl || '').replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k] ?? '') : m)); }
+  // Fills {placeholders}. A sentence whose detail is blank (e.g. "Questions? Call {shop_phone}." with no shop phone) is dropped
+  // instead of leaving "Questions? Call ." in a customer's message.
+  function fill(tpl, vars) {
+    const blank = k => k in vars && !String(vars[k] ?? '').trim();
+    const cleaned = String(tpl || '').split(/(?<=[.!])[ \t]+/).filter(part => !(part.match(/\{(\w+)\}/g) || []).some(p => blank(p.slice(1, -1)))).join(' ');
+    // "this is AD Auto Care Ltd.." -> one full stop (a name ending in "." followed by the template's own ".").
+    return cleaned.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k] ?? '') : m)).replace(/(?<!\.)\.\.(?!\.)/g, '.');
+  }
   function invoiceVars(inv) {
     return {
       name: (inv.customer.name || '').split(' ')[0] || inv.customer.name, full_name: inv.customer.name,
@@ -83,7 +90,7 @@ function registerFeatures(api, ctx) {
     const inv = db.get('SELECT id, vehicle_id FROM invoices WHERE id = ?', [req.params.id]);
     if (!inv) throw httpErr(404, 'Invoice not found');
     const channel = req.body?.channel === 'sms' ? 'sms' : 'email';
-    logSent({ invoice_id: inv.id, vehicle_id: inv.vehicle_id, channel, recipient: String(req.body?.to || '').slice(0, 200), subject: `Opened in the phone’s ${channel === 'sms' ? 'Messages' : 'email'} app${req.body?.pdf ? ' with the PDF' : ''}`, ok: true });
+    logSent({ invoice_id: inv.id, vehicle_id: inv.vehicle_id, channel, recipient: String(req.body?.to || '').slice(0, 200), subject: `Opened in the phone’s ${channel === 'sms' ? 'Messages' : 'email'} app${req.body?.format === 'image' ? ' with a picture of the invoice' : req.body?.pdf ? ' with the PDF' : ''}`, ok: true });
     res.json({ ok: true });
   });
   api.get('/invoices/:id/messages', (req, res) => res.json(db.all('SELECT * FROM sent_log WHERE invoice_id = ? ORDER BY id DESC LIMIT 50', [req.params.id])));
