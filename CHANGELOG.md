@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.10.0
+
+**Sync between the PC and the Android app.** Both keep a complete copy of every invoice, customer, vehicle and photo, so each can be searched on its own, even with no internet, and each is a backup of the other.
+- **Pairing:** pair once with a 6-digit code. The PC now shows its address right next to the code.
+- **When it syncs:** every minute on the same Wi-Fi, and every time you open the app.
+- **Working apart:** jobs written up while apart go across next time, and clashing invoice numbers are sorted out automatically.
+- **Speed:** a new phone gets 8,000 invoices in about 5 seconds.
+- **Naming:** the PC lists the phone by name, e.g. "Galaxy S23 (Android app)".
+
+**Text and email invoices from the business phone.**
+- *Send → Text message* opens the phone's Messages app (the business number) with the invoice PDF attached and the message filled in.
+- *Send → Email* does the same with your email app, and only email apps are offered.
+- Untick "Attach the invoice PDF" to send just the text.
+- Every send is recorded in the invoice's history.
+
+The Android app still has no test mode.
+
 ## 1.9.1
 
 **Standalone Android app.** The Android app keeps everything on the phone. It has no syncing and no test mode, and nothing is sent anywhere unless you choose to.

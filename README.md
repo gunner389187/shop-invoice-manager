@@ -25,7 +25,7 @@ It runs on the shop computer, so there's no monthly fee and no internet needed. 
 | ✉️ **Email or text invoices** | Send a PDF invoice by email, or a text with the total. |
 | 🔔 **Remind customers about service** | The app sees who's due for an oil change or other service and lists them for you. |
 | 🎨 **Professional PDFs** | Eight invoice styles with your logo. |
-| 📱 **Android app** | A standalone app for your phone, like a Samsung Galaxy S23. Everything stays on the phone. It takes photos, emails PDF invoices and backs up to your email or Google Drive. |
+| 📱 **Android app** | For the business phone, like a Samsung Galaxy S23. It keeps a full copy of every invoice, syncs with the shop computer over Wi-Fi, and texts or emails invoices with the PDF attached. |
 | 💾 **Your data stays yours** | Everything is stored on your computer, with an automatic backup every day. |
 | 🧪 **Test mode** | Practise on made-up customers and invoices without touching real records. |
 
@@ -82,13 +82,13 @@ Pick a style for every invoice, or switch styles for a single invoice when you p
 
 ## On your phone
 
-**The Android app** (for phones like the Samsung Galaxy S23) is the whole shop in your pocket, as a standalone app. All your records stay on the phone, it works with no internet, and nothing is sent anywhere unless you choose to. It also:
+**The Android app** (for phones like the Samsung Galaxy S23) is the whole shop in your pocket. It keeps its own complete copy of every invoice, customer and photo, so you can look anything up away from the shop, even with no internet.
 
-- uses the camera for inspection photos
-- emails invoices with the PDF already attached
-- prints, or shares a PDF of any invoice
-- sends a one-file backup, photos included, to Gmail or Google Drive, and reminds you when one is due
-- handles a full shop's worth of records: 5,000 invoices open in well under a second
+- **Syncs with the shop computer** whenever they're on the same Wi-Fi, so each is a full backup of the other. Pair once with a 6-digit code.
+- **Texts invoices from the business number.** *Send → Text message* opens Messages with the PDF attached and the message filled in.
+- **Emails invoices** the same way, through your email app.
+- **Uses the camera** for inspection photos, and prints or shares a PDF of any invoice.
+- **Handles a full shop's records**: 8,000 invoices copy over from the computer in about 5 seconds.
 
 Download the APK from the [Releases page](../../releases/latest). There are install steps in [android/README.md](android/README.md).
 

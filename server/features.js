@@ -78,6 +78,14 @@ function registerFeatures(api, ctx) {
     res.send(pdf);
   }));
 
+  // The phone hands messages to its own Mail / Messages apps; this records them in the invoice's history.
+  api.post('/invoices/:id/messages/phone', (req, res) => {
+    const inv = db.get('SELECT id, vehicle_id FROM invoices WHERE id = ?', [req.params.id]);
+    if (!inv) throw httpErr(404, 'Invoice not found');
+    const channel = req.body?.channel === 'sms' ? 'sms' : 'email';
+    logSent({ invoice_id: inv.id, vehicle_id: inv.vehicle_id, channel, recipient: String(req.body?.to || '').slice(0, 200), subject: `Opened in the phone’s ${channel === 'sms' ? 'Messages' : 'email'} app${req.body?.pdf ? ' with the PDF' : ''}`, ok: true });
+    res.json({ ok: true });
+  });
   api.get('/invoices/:id/messages', (req, res) => res.json(db.all('SELECT * FROM sent_log WHERE invoice_id = ? ORDER BY id DESC LIMIT 50', [req.params.id])));
 
   api.post('/invoices/:id/send', wrap(async req => {

@@ -85,7 +85,7 @@ async function createServer({ dataDir, port, renderPdf = null, secrets = { encry
   api.get('/me', (req, res) => res.json({
     local: req.local, authed: !!req.authed, canEdit: !!req.canEdit,
     remoteEnabled: !!setting('pin_hash'), shopName: setting('shop_name'), platform, testMode, realUrl, standalone,
-    sync: standalone ? null : req.local ? { role: setting('sync_role') || 'hub', hub_name: setting('sync_hub_name') || '', last_ok: setting('sync_last_ok') || '', last_error: setting('sync_last_error') || '' } : null
+    sync: req.local ? { role: setting('sync_role') || 'hub', hub_name: setting('sync_hub_name') || '', last_ok: setting('sync_last_ok') || '', last_error: setting('sync_last_error') || '' } : null
   }));
   api.post('/login', (req, res) => {
     const ip = req.socket.remoteAddress;
@@ -107,12 +107,7 @@ async function createServer({ dataDir, port, renderPdf = null, secrets = { encry
 
   // ---------- device sync (hub endpoints use their own device tokens, not the PIN) ----------
   const wrap = fn => async (req, res, next) => { try { res.json(await fn(req, res)); } catch (e) { next(e); } };
-  // The standalone Android app never syncs: every sync call reports "not connected" or is refused.
-  api.use('/sync', (req, res, next) => {
-    if (!standalone) return next();
-    if (/\/status\/?$/.test(req.path || req.url || '')) return res.json({ role: 'standalone', devices: [], standalone: true });
-    res.status(404).json({ error: 'Syncing isn’t part of this app. Everything stays on this phone.' });
-  });
+  // The Android app has no test mode (it can still sync with the shop computer).
   api.use('/test-mode', (req, res, next) => (standalone ? res.status(404).json({ error: 'Test mode isn’t part of this app.' }) : next()));
   api.use('/sync', (req, res, next) => (testMode && !/\/status\/?$/.test(req.path || req.url || '') ? res.status(409).json({ error: 'Sync is turned off in test mode, so practice data never reaches your real computers.' }) : next()));
   api.post('/sync/pair', wrap(req => sync.pair(req.body || {}, req.socket.remoteAddress)));
@@ -577,7 +572,7 @@ async function createServer({ dataDir, port, renderPdf = null, secrets = { encry
     const t = today();
     if (setting('last_backup_day') !== t) { try { db.backup(); setSetting('last_backup_day', t); } catch (e) { console.error('Backup failed', e); } }
   }
-  if (!testMode) { autoBackup(); if (!standalone) sync.start(); }
+  if (!testMode) { autoBackup(); sync.start(); }
   const backupTimer = testMode ? null : setInterval(autoBackup, 60 * 60 * 1000);
 
   const server = await new Promise((resolve, reject) => {

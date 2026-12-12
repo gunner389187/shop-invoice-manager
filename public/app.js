@@ -174,6 +174,14 @@ async function router() {
 window.addEventListener('hashchange', router);
 // When the phone app goes to the background: save an open order's edits, then write everything to storage.
 let openOrderSave = null;
+// When the phone app comes back to the screen: catch up with the shop computer straight away.
+window.__appResume = async () => {
+  try {
+    if (!window.SIM_LOCAL || ME.sync?.role !== 'client') return;
+    const r = await api('/sync/now', { method: 'POST' });
+    if (r && r.received && (r.received.applied || r.received.deleted || r.received.renumbered) && !dirty && !/\/invoice\/\d+$/.test(location.hash)) router();
+  } catch {}
+};
 window.__appPause = async () => { try { if (dirty && openOrderSave) await openOrderSave(); } catch {} try { window.__flushNow?.(); } catch {} };
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && window.SIM_LOCAL) window.__appPause(); });
 window.addEventListener('beforeunload', e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
@@ -190,7 +198,7 @@ async function renderDashboard() {
   </div>
   <div id="searchResults"></div>
   ${gettingStarted(s)}
-  ${STANDALONE() && s.counts.invoices >= 5 && backupDue() ? `<a class="card pad backup-nudge" href="#/settings/backups"><strong>Time for a backup</strong><span>Your records are only on this phone. Send a copy to your email or Google Drive.</span><b aria-hidden="true">›</b></a>` : ''}
+  ${STANDALONE() && s.counts.invoices >= 5 && backupDue() && ME.sync?.role !== 'client' ? `<a class="card pad backup-nudge" href="#/settings/backups"><strong>Time for a backup</strong><span>Your records are only on this phone. Send a copy to your email or Google Drive, or connect to the shop computer so it keeps a copy.</span><b aria-hidden="true">›</b></a>` : ''}
   <div class="grid" style="margin-bottom:20px">
     <a class="card pad stat list-item" href="#/orders"><div class="small muted">Open repair orders</div><div class="n">${s.open}</div><div class="s">${s.awaiting_approval} estimates · ${s.in_progress} in progress</div></a>
     <a class="card pad stat list-item" href="#/invoices?pay=unpaid"><div class="small muted">Unpaid balances</div><div class="n" style="color:${s.unpaid_total > 0 ? 'var(--bad)' : 'inherit'}">${money(s.unpaid_total)}</div><div class="s">${s.unpaid_count} invoice${s.unpaid_count === 1 ? '' : 's'}</div></a>
@@ -839,6 +847,7 @@ async function sendDialog(inv) {
       <div class="field"><label for="sto" id="stoL">Email address</label><input class="input" id="sto" name="to" required></div>
       <div class="field" id="subjF"><label for="ssub">Subject</label><input class="input" id="ssub" name="subject" value="${esc(pv.subject)}"></div>
       <div class="field"><label for="sbody">Message</label><textarea class="input" id="sbody" name="body" rows="6"></textarea></div>
+      ${ANDROID() ? '<label class="check"><input type="checkbox" id="sattach" checked> Attach the invoice PDF</label>' : ''}
       <div class="small muted" id="sendNote"></div>
       <div class="actions">
         ${pv.pdf ? `<a class="btn" href="/api/invoices/${inv.id}/pdf?download=1">Download PDF</a>` : ''}
@@ -855,19 +864,25 @@ async function sendDialog(inv) {
         $('#subjF', m).style.display = ch === 'email' ? '' : 'none';
         $('#sbody', m).value = ch === 'email' ? pv.email : pv.sms;
         const ready = PHONE() || (ch === 'email' ? pv.emailReady : pv.smsReady);
-        $('#sendGo', m).disabled = !ready; $('#sendGo', m).textContent = PHONE() ? (ANDROID() && ch === 'email' ? 'Attach PDF and open Mail' : `Open ${ch === 'email' ? 'Mail' : 'Messages'}`) : 'Send';
+        const pdf = ANDROID() && $('#sattach', m)?.checked;
+        $('#sendGo', m).disabled = !ready; $('#sendGo', m).textContent = PHONE() ? (ch === 'email' ? (ANDROID() ? 'Open email app' : 'Open Mail') : 'Open Messages') : 'Send';
         $('#sendNote', m).innerHTML = !ready ? `${ch === 'email' ? 'Email' : 'Texting'} isn’t set up yet. ${ME.local ? 'Add it in <a href="#/settings">Settings → Email &amp; text</a>.' : 'Set it up on the shop computer.'}${ch === 'email' && pv.pdf ? ' You can still download the PDF and attach it yourself.' : ''}`
-          : PHONE() && ANDROID() ? (ch === 'email' ? 'Makes the invoice PDF and opens your email app with it attached and this message filled in.' : 'Opens Messages with this text filled in.')
+          : PHONE() && ANDROID() ? (ch === 'email'
+              ? `Opens your email app with ${pdf ? 'the invoice PDF attached and ' : ''}this message filled in — check it and tap Send there.`
+              : `Opens Messages on this phone (your business number) with ${pdf ? 'the invoice PDF attached and ' : ''}this text filled in — check it and tap Send there.`)
           : PHONE() ? `Opens your phone’s ${ch === 'email' ? 'Mail' : 'Messages'} app with this message.${ch === 'email' ? ' To attach a PDF, use Print → Save as PDF and share it.' : ''}`
           : ch === 'email' ? (pv.pdf ? 'The PDF is attached automatically.' : 'PDFs can only be attached when sending from the Windows app.') : 'Texts include the summary only (no PDF).';
       };
       $$('[data-ch]', m).forEach(b => b.addEventListener('click', () => { ch = b.dataset.ch; set(); }));
+      $('#sattach', m)?.addEventListener('change', set);
       $('[data-close]', m).onclick = close;
       $('#sendF', m).onsubmit = async e => {
         e.preventDefault();
         const btn = $('#sendGo', m);
         if (PHONE()) { const f = Object.fromEntries(new FormData(e.target)); close(); if (ME.testMode) return toast(`Test mode: ${ch === 'email' ? 'email' : 'text'} to ${f.to} not sent`);
-          if (ANDROID() && ch === 'email') { try { sessionStorage.setItem('pendingShare', JSON.stringify({ id: inv.id, to: f.to, subject: f.subject, text: f.body })); } catch {} location.hash = `#/invoice/${inv.id}/print`; return; }
+          const withPdf = ANDROID() && $('#sattach', m)?.checked;
+          api(`/invoices/${inv.id}/messages/phone`, { method: 'POST', body: { channel: ch, to: f.to, pdf: withPdf } }).catch(() => {});
+          if (withPdf) { try { sessionStorage.setItem('pendingShare', JSON.stringify({ id: inv.id, channel: ch, to: f.to, subject: f.subject || '', text: f.body })); } catch {} location.hash = `#/invoice/${inv.id}/print`; return; }
           openComposer(ch, f.to, f.body, f.subject); return; }
         btn.disabled = true; btn.textContent = 'Sending…';
         try { await api(`/invoices/${inv.id}/send`, { method: 'POST', body: { channel: ch, ...Object.fromEntries(new FormData(e.target)) } }); close(); toast('Sent'); }
@@ -898,7 +913,8 @@ async function renderPrint(id) {
     <div class="print-wrap" style="--z:${Math.min(1, (Math.min(window.innerWidth, 860) - 28) / 816).toFixed(3)}">${InvoiceStyles.render(style, data)}</div>`;
     const pdfName = `${data.doc.isEstimate ? 'Estimate' : 'Invoice'} ${inv.number}`;
     $('#doPrint').addEventListener('click', () => ANDROID() ? window.AndroidApp.print(pdfName) : window.print());
-    $('#sharePdf')?.addEventListener('click', () => window.AndroidApp.sharePdf(pdfName + '.pdf', '', `${pdfName} from ${s.shop_name || ''}`.trim(), ''));
+    $('#sharePdf')?.addEventListener('click', () => window.AndroidApp.sendPdf ? window.AndroidApp.sendPdf(pdfName + '.pdf', 'share', '', `${pdfName} from ${s.shop_name || ''}`.trim(), '')
+      : window.AndroidApp.sharePdf(pdfName + '.pdf', '', `${pdfName} from ${s.shop_name || ''}`.trim(), ''));
     $('#styleSel').addEventListener('change', e => { style = e.target.value; history.replaceState(null, '', `#/invoice/${inv.id}/print?style=${style}`); draw(); });
     $('#styleDefault')?.addEventListener('click', async () => { await api('/settings', { method: 'PUT', body: { invoice_style: style } }); s.invoice_style = style; await loadSettings(); toast('Default invoice style saved'); draw(); });
   };
@@ -908,7 +924,10 @@ async function renderPrint(id) {
   if (ANDROID() && pending && String(pending.id) === String(inv.id)) {
     sessionStorage.removeItem('pendingShare');
     await (document.fonts?.ready || Promise.resolve());
-    setTimeout(() => window.AndroidApp.sharePdf(`${data.doc.isEstimate ? 'Estimate' : 'Invoice'} ${inv.number}.pdf`, pending.to || '', pending.subject || '', pending.text || ''), 500);
+    const file = `${data.doc.isEstimate ? 'Estimate' : 'Invoice'} ${inv.number}.pdf`;
+    toast(pending.channel === 'sms' ? 'Making the PDF and opening Messages…' : 'Making the PDF and opening your email app…');
+    setTimeout(() => window.AndroidApp.sendPdf ? window.AndroidApp.sendPdf(file, pending.channel || 'email', pending.to || '', pending.subject || '', pending.text || '')
+      : window.AndroidApp.sharePdf(file, pending.to || '', pending.subject || '', pending.text || ''), 500);
   }
 }
 
@@ -1130,7 +1149,7 @@ async function renderSettings(page) {
   const [s, sy] = await Promise.all([api('/settings'), api('/sync/status')]);
   const client = sy.role === 'client';
   const pages = { services: setServices, shop: setShop, look: setLook, prices: setPrices, messages: setMessages, reminders: setReminders, inspection: setInspection, devices: setDevices, backups: setBackups, screen: setScreen, test: setTest };
-  if (STANDALONE()) { delete pages.devices; delete pages.test; }
+  if (STANDALONE()) delete pages.test;
   if (!page || !pages[page]) return setHome(s, sy);
   await pages[page](s, sy);
   if (client && SHOP_PAGES.includes(page)) {
@@ -1177,8 +1196,8 @@ async function setHome(s, sy) {
       ${row('inspection', 'check', 'Inspection checklist', `${checks} thing${checks === 1 ? '' : 's'} to check`)}
     </div></div>
     <div class="set-group"><h2>This ${PHONE() ? 'phone' : 'computer'}</h2><div class="set-list card">
-      ${STANDALONE() ? '' : row('devices', 'phone', PHONE() ? 'Sync with the shop computer' : 'Phones &amp; other computers', devSub)}
-      ${row('backups', 'save', 'Backups', STANDALONE() ? 'Everything is on this phone — keep a copy somewhere safe' : PHONE() ? 'Save a copy of everything on this phone' : 'A copy is saved automatically every day', PHONE() && backupDue() ? todo('Back up') : '')}
+      ${row('devices', 'phone', PHONE() ? 'Sync with the shop computer' : 'Phones &amp; other computers', devSub)}
+      ${row('backups', 'save', 'Backups', PHONE() ? (sy.role === 'client' ? 'The shop computer keeps a full copy · you can also save one' : 'Save a copy of everything on this phone') : 'A copy is saved automatically every day', PHONE() && sy.role !== 'client' && backupDue() ? todo('Back up') : '')}
       ${row('screen', 'moon', 'Light or dark screen', theme)}
       ${STANDALONE() ? '' : row('test', 'flask', 'Test mode', ME.testMode ? 'On now — you’re using practice data' : 'Practice with made-up customers and invoices', ME.testMode ? todo('On') : '')}
     </div></div></div>`;
@@ -1504,6 +1523,7 @@ async function setInspection(s) {
 async function setDevices(s, sy) {
   if (PHONE()) { view.innerHTML = setPage('Sync with the shop computer', '', syncCard(sy)); wireSyncCard(sy); return; }
   const net = await api('/network');
+  PAIR_ADDR = ((net.urls.find(u => !u.tailscale) || net.urls[0] || {}).url || '').replace(/^https?:\/\//, '');
   view.innerHTML = setPage('Phones &amp; other computers', 'There are two ways to use the app on other devices. Most shops only need the first.', `
     <section class="card pad stack" style="gap:12px">
       <div class="li-top"><h2 class="set-h">1. Look at invoices from a phone or tablet</h2>${s.remote_enabled ? '<span class="pill completed">On</span>' : '<span class="pill estimate">Off</span>'}</div>
@@ -1518,8 +1538,8 @@ async function setDevices(s, sy) {
       <details class="more"><summary>Using it away from the shop</summary><div class="hint" style="margin-top:8px">Install the free Tailscale app on this computer and your phone and sign in to the same account on both. Then use this address instead: ${net.urls.filter(u => u.tailscale).map(u => `<span class="addr">${esc(u.url)}</span>`).join(' ') || '(it appears here once Tailscale is running)'}.</div></details>
     </section>
     <section class="card pad stack" style="gap:6px">
-      <h2 class="set-h">2. Keep a full copy on another computer or phone</h2>
-      <div class="hint">For a second computer at the front desk, or the phone app that works without Wi-Fi. Each one keeps its own copy and swaps changes with this computer whenever they’re on the same network.</div>
+      <h2 class="set-h">2. Keep a full copy on the Android app or another computer</h2>
+      <div class="hint">The Android app (or a second computer at the front desk) keeps its own complete copy — every invoice, customer and photo — so it can be searched anywhere, even with no internet, and each one is a backup of the other. Changes swap automatically whenever they’re on the same Wi-Fi. Tap <strong>Pair a new device</strong> below to connect one.</div>
       ${net.urls[0] ? `<div class="hint">Phone app: on a phone connected to the shop Wi-Fi, open <span class="addr">${esc(net.urls[0].url)}/phone</span></div>` : ''}
     </section>
     ${syncCard(sy).replace('Sync between devices', 'Synced devices')}
@@ -1538,12 +1558,15 @@ async function setBackups() {
     const lastTxt = last ? (days <= 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`) : 'never';
     const autos = (await window.SIM_LOCAL.listAutoBackups?.()) || [];
     const fname = `Shop Invoices backup ${todayStr()}.db`;
-    view.innerHTML = setPage('Backups', STANDALONE()
-      ? 'Everything is stored only on this phone. If the phone is lost, broken or reset, or the app is removed, your records go with it. Every week or so, send a backup somewhere safe — like your email or Google Drive.'
+    const synced = (await api('/sync/status').catch(() => ({}))).role === 'client';
+    view.innerHTML = setPage('Backups', synced
+      ? 'This phone syncs with the shop computer, so each one has a full copy of everything — if one is lost or broken, the other still has it all. You can also save a backup file here.'
+      : STANDALONE()
+      ? 'Everything is stored only on this phone. If the phone is lost, broken or reset, or the app is removed, your records go with it. Every week or so, send a backup somewhere safe — like your email or Google Drive — or connect to the shop computer so it keeps a full copy.'
       : 'Everything is stored on this phone. If you clear your browser’s data it’s gone, so save a backup now and then — or connect to the shop computer.', `
       <section class="card pad stack" style="gap:12px">
         <div class="li-top"><div><div class="label">Last backup you made</div><div style="font-size:20px;font-weight:700;margin-top:4px">${esc(lastTxt[0].toUpperCase() + lastTxt.slice(1))}</div></div>
-          ${days == null || days > 14 ? '<span class="pill estimate">Time for a backup</span>' : '<span class="pill completed">Up to date</span>'}</div>
+          ${synced ? '<span class="pill completed">Synced</span>' : days == null || days > 14 ? '<span class="pill estimate">Time for a backup</span>' : '<span class="pill completed">Up to date</span>'}</div>
         <div class="hint">One file holds everything: customers, vehicles, invoices, settings and photos.</div>
         <div class="row" style="gap:8px">
           ${ANDROID() ? '<button class="btn primary" id="shareBackup">Send a backup…</button>' : ''}
@@ -1823,9 +1846,12 @@ function syncCard(sy) {
     </details>
   </section>`;
 }
+let PAIR_ADDR = '';
 function pairCodeHtml(p) {
   const mins = Math.max(1, Math.round((p.expires - Date.now()) / 60000));
-  return `<span style="font-size:26px;font-weight:700;letter-spacing:.2em">${esc(p.code)}</span> <span class="small muted">enter this on the other device · expires in ${mins} min</span>`;
+  return `<div class="pair-box"><div><div class="label">Pairing code</div><div class="pair-code">${esc(p.code)}</div></div>
+    ${PAIR_ADDR ? `<div><div class="label">Shop computer address</div><div class="pair-code sm">${esc(PAIR_ADDR)}</div></div>` : ''}
+    <div class="small muted" style="flex-basis:100%">On the phone: <strong>Settings → Sync with the shop computer</strong>, type these in and tap <strong>Connect and sync</strong>. The code works once and expires in ${mins} min.</div></div>`;
 }
 function wireSyncCard(sy) {
   $('#syncNow')?.addEventListener('click', async e => {

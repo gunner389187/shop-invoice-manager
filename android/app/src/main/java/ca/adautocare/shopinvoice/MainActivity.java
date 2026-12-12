@@ -18,6 +18,7 @@ import android.print.PdfMaker;
 import android.print.PrintAttributes;
 import android.print.PrintManager;
 import android.provider.MediaStore;
+import android.provider.Telephony;
 import android.util.Base64;
 import android.view.View;
 import android.view.Window;
@@ -121,7 +122,12 @@ public class MainActivity extends Activity {
     }
 
     @Override
-    protected void onResume() { super.onResume(); web.onResume(); }
+    protected void onResume() {
+        super.onResume();
+        web.onResume();
+        // Catch up with the shop computer when the app comes back to the screen.
+        web.evaluateJavascript("window.__appResume && window.__appResume()", null);
+    }
 
     @Override
     protected void onPause() {
@@ -338,27 +344,42 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> printNow(jobName));
         }
 
-        /** Turns what's on screen into a PDF and opens the share sheet (or the email app when "to" is given). */
+        /** Old name, kept so older pages still work: a PDF to the share sheet (or email when "to" is given). */
         @JavascriptInterface
         public void sharePdf(String fileName, String to, String subject, String text) {
+            sendPdf(fileName, to == null || to.isEmpty() ? "share" : "email", to, subject, text);
+        }
+
+        /**
+         * Turns what's on screen into a PDF and sends it.
+         * channel "email": the phone's email app, addressed to "to". channel "sms": the phone's Messages app, to the number "to".
+         * channel "share": the share sheet. If the PDF can't be made here, Android's print screen opens instead ("Save as PDF").
+         */
+        @JavascriptInterface
+        public void sendPdf(String fileName, String channel, String to, String subject, String text) {
             runOnUiThread(() -> {
-                File out = new File(SharedFiles.dir(MainActivity.this), safeName(fileName.endsWith(".pdf") ? fileName : fileName + ".pdf"));
+                String name = fileName == null || fileName.isEmpty() ? "Invoice.pdf" : fileName;
+                File out = new File(SharedFiles.dir(MainActivity.this), safeName(name.endsWith(".pdf") ? name : name + ".pdf"));
                 PrintAttributes attrs = new PrintAttributes.Builder()
                         .setMediaSize(PrintAttributes.MediaSize.NA_LETTER)
                         .setResolution(new PrintAttributes.Resolution("pdf", "pdf", 300, 300))
                         .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
                         .build();
-                boolean started = PdfMaker.make(web.createPrintDocumentAdapter(fileName), attrs, out, ok -> runOnUiThread(() -> {
-                    if (ok) {
-                        shareUri(SharedFiles.uriFor(out), "application/pdf", to, subject, text, to == null || to.isEmpty() ? "Share invoice" : "Send invoice");
-                    } else {
+                boolean started = PdfMaker.make(web.createPrintDocumentAdapter(name), attrs, out, ok -> runOnUiThread(() -> {
+                    if (!ok) {
                         MainActivity.this.toast("Couldn't make the PDF here. Choose Save as PDF on the next screen.");
-                        printNow(fileName);
+                        printNow(name);
+                    } else if ("sms".equals(channel)) {
+                        textPdf(SharedFiles.uriFor(out), to, text);
+                    } else if ("email".equals(channel)) {
+                        emailPdf(SharedFiles.uriFor(out), to, subject, text);
+                    } else {
+                        shareUri(SharedFiles.uriFor(out), "application/pdf", null, subject, text, "Share invoice");
                     }
                 }));
                 if (!started) {
                     MainActivity.this.toast("Choose Save as PDF on the next screen, then share it.");
-                    printNow(fileName);
+                    printNow(name);
                 }
             });
         }
@@ -416,6 +437,49 @@ public class MainActivity extends Activity {
         byte[] buf = new byte[64 * 1024];
         int n;
         while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+    }
+
+    /** The phone's email app (only email apps are offered), with the PDF attached and the message filled in. */
+    private void emailPdf(Uri pdf, String to, String subject, String text) {
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("application/pdf");
+        send.putExtra(Intent.EXTRA_STREAM, pdf);
+        if (to != null && !to.isEmpty()) send.putExtra(Intent.EXTRA_EMAIL, new String[]{to});
+        if (subject != null) send.putExtra(Intent.EXTRA_SUBJECT, subject);
+        if (text != null) send.putExtra(Intent.EXTRA_TEXT, text);
+        send.setClipData(ClipData.newRawUri("invoice", pdf));
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        send.setSelector(new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")));
+        try {
+            startActivity(send);
+        } catch (ActivityNotFoundException e) {
+            // No email app takes attachments this way: fall back to the share sheet.
+            send.setSelector(null);
+            open(Intent.createChooser(send, "Send invoice"));
+        }
+    }
+
+    /** The phone's own Messages app (the business number), with the PDF attached and the text filled in. */
+    private void textPdf(Uri pdf, String to, String text) {
+        String number = to == null ? "" : to.replaceAll("[^0-9+]", "");
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("application/pdf");
+        send.putExtra(Intent.EXTRA_STREAM, pdf);
+        send.putExtra("address", number);
+        send.putExtra("sms_body", text == null ? "" : text);
+        send.putExtra(Intent.EXTRA_TEXT, text == null ? "" : text);
+        send.setClipData(ClipData.newRawUri("invoice", pdf));
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        String app = Telephony.Sms.getDefaultSmsPackage(this);
+        if (app != null) {
+            send.setPackage(app);
+            try { startActivity(send); return; } catch (ActivityNotFoundException ignored) { send.setPackage(null); }
+        }
+        // The messaging app won't take a PDF: open it with just the text, and say how to add the PDF.
+        Intent plain = new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + number));
+        plain.putExtra("sms_body", text == null ? "" : text);
+        toast("Your Messages app can't attach PDFs, so only the text was added. Use Share PDF to send the invoice.");
+        open(plain);
     }
 
     private void printNow(String jobName) {
