@@ -125,7 +125,7 @@ async function createServer({ dataDir, port, renderPdf = null, secrets = { encry
   const localOnly = (req, res, next) => req.local ? next() : res.status(403).json({ error: 'Only available on the shop computer.' });
 
   // ---------- settings ----------
-  const PUBLIC_SETTINGS = ['flat_rate_services', 'shop_name', 'shop_address', 'shop_phone', 'shop_email', 'shop_website', 'tax_rate', 'labor_rate', 'labor_taxable', 'shop_fee_label', 'invoice_footer', 'warranty_text', 'next_number', 'remote_edit',
+  const PUBLIC_SETTINGS = ['invoice_layout', 'flat_rate_services', 'shop_name', 'shop_address', 'shop_phone', 'shop_email', 'shop_website', 'tax_rate', 'labor_rate', 'labor_taxable', 'shop_fee_label', 'invoice_footer', 'warranty_text', 'next_number', 'remote_edit',
     'setup_done', 'invoice_style', 'shop_logo', 'country', 'province', 'distance_unit', 'tax1_label', 'tax2_label', 'tax2_rate', 'tax2_labor', 'tax_number_label', 'tax_number',
     'parts_markup', 'labor_cost_rate', 'inspection_template', 'service_intervals', 'reminder_lead_days', 'avg_miles_per_day', 'email_body', 'sms_body', 'reminder_sms_body',
     'smtp_host', 'smtp_port', 'smtp_secure', 'smtp_user', 'smtp_from', 'twilio_sid', 'twilio_from'];
@@ -528,7 +528,7 @@ async function createServer({ dataDir, port, renderPdf = null, secrets = { encry
 
   // ---------- test mode ----------
   // On Windows the practice copy is a second instance on the next port (this computer only), with its own data folder.
-  const TEST_COPY = ['flat_rate_services', 'shop_name', 'shop_address', 'shop_phone', 'shop_email', 'shop_website', 'tax_rate', 'labor_rate', 'labor_taxable', 'shop_fee_label', 'invoice_footer', 'warranty_text',
+  const TEST_COPY = ['invoice_layout', 'flat_rate_services', 'shop_name', 'shop_address', 'shop_phone', 'shop_email', 'shop_website', 'tax_rate', 'labor_rate', 'labor_taxable', 'shop_fee_label', 'invoice_footer', 'warranty_text',
     'parts_markup', 'labor_cost_rate', 'inspection_template', 'service_intervals', 'reminder_lead_days', 'avg_miles_per_day', 'email_body', 'sms_body', 'reminder_sms_body',
     'country', 'province', 'distance_unit', 'tax1_label', 'tax2_label', 'tax2_rate', 'tax2_labor', 'tax_number_label', 'tax_number', 'invoice_style', 'shop_logo'];
   let testSrv = null;

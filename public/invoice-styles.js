@@ -11,7 +11,18 @@
   :where(.inv){background:#fff;color:#16181D}
   .inv{width:816px;box-sizing:border-box;margin:0 auto;-webkit-print-color-adjust:exact;print-color-adjust:exact;-webkit-box-decoration-break:clone;box-decoration-break:clone;font-size:13px;line-height:1.45;position:relative;overflow:hidden}
   .inv table{width:100%;border-collapse:collapse}
-  .inv th{font-weight:600}
+  .inv .lgroup{margin-top:18px;break-inside:auto}
+  .inv .lgroup:first-child{margin-top:0}
+  .inv .lgh{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin:0 0 6px;break-after:avoid}
+  .inv .lgt{font-weight:800;font-size:12px;letter-spacing:.1em;text-transform:uppercase}
+  .inv .lgn{font-size:11.5px;opacity:.6}
+  .inv .items thead{display:table-header-group}
+  .inv .items tfoot{display:table-row-group}
+  .inv .items .lgtot td{font-weight:700;padding-top:8px!important;padding-bottom:8px!important;border-top:1.5px solid currentColor;border-bottom:0;border-left:0!important;border-right:0!important;border-radius:0!important;background:transparent!important;box-shadow:none!important}
+  .inv .items .pno{font-size:12px;opacity:.8;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+  .inv .items .per{font-size:.82em;opacity:.65;margin-left:1px}
+  .inv .ttag{display:inline-block;font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;padding:2px 6px;border-radius:4px;border:1px solid currentColor;opacity:.85}
+  .inv th{font-weight:600;color:inherit;white-space:nowrap}
   .inv .r{text-align:right}.inv .nw{white-space:nowrap}
   .inv .sub{font-size:12px;opacity:.72;margin-top:2px}
   .inv .logo{display:block;object-fit:contain;object-position:left center}
@@ -38,15 +49,44 @@
   const vehLines = d => d.vehicle ? [d.vehicle.vin && `VIN ${d.vehicle.vin}`, d.vehicle.plate && `Plate ${d.vehicle.plate}`, d.vehicle.odo] : [];
   const custLines = d => [d.customer.company, d.customer.email, d.customer.phone, d.customer.address];
 
+  // Lines are grouped into Services, Labour, Parts and Shop supplies & fees, each with its own column
+  // headings and subtotal, so a customer can see at a glance what was parts and what was labour.
+  // (Setting "invoice_layout" = 'list' keeps the order they were entered, with a type label on every line.)
+  const GROUPS = [
+    { type: 'service', title: 'Services', cols: ['Service', '', 'Qty', 'Price', 'Amount'] },
+    { type: 'labor', title: null, cols: ['Work performed', '', 'Hours', 'Rate', 'Amount'] },
+    { type: 'part', title: 'Parts', cols: ['Part', 'Part #', 'Qty', 'Price', 'Amount'] },
+    { type: 'fee', title: 'Shop supplies & fees', cols: ['Description', '', 'Qty', 'Price', 'Amount'] }
+  ];
+  const fmtQty = (n, type) => { const v = Number(n) || 0; return type === 'labor' ? v.toFixed(v * 10 % 1 ? 2 : 1) : String(Math.round(v * 100) / 100); };
   function itemsTable(d, cls = '') {
-    return `<table class="items ${cls}"><thead><tr><th style="text-align:left">${d.words.item}</th><th class="r" style="width:64px">Qty</th><th class="r" style="width:96px">Price</th><th class="r" style="width:104px">Amount</th></tr></thead><tbody>
-      ${d.items.map(it => `<tr><td>${it.typeTag ? `<span class="ttag">${esc(it.typeTag)}</span> ` : ''}<span class="desc">${esc(it.description || '—')}</span>${it.sub ? `<div class="sub">${esc(it.sub)}</div>` : ''}</td><td class="r">${esc(it.qty)}</td><td class="r nw">${money(it.rate)}</td><td class="r nw amt">${money(it.amount)}</td></tr>`).join('') || `<tr><td colspan="4" style="opacity:.6">No items</td></tr>`}
-    </tbody></table>`;
+    if (!d.items.length) return `<table class="items ${cls}"><tbody><tr><td style="opacity:.6">No items</td></tr></tbody></table>`;
+    if (d.layout === 'list') {
+      return `<table class="items ${cls}"><thead><tr><th style="text-align:left;width:76px">Type</th><th style="text-align:left">${d.words.item}</th><th class="r" style="width:64px">Qty / hrs</th><th class="r" style="width:96px">Price</th><th class="r" style="width:104px">Amount</th></tr></thead><tbody>
+        ${d.items.map(it => `<tr><td><span class="ttag t-${it.type}">${esc(it.typeLabel)}</span></td><td><span class="desc">${esc(it.description || '—')}</span>${it.part_no ? `<div class="sub">${it.type === 'part' ? 'Part # ' : ''}${esc(it.part_no)}</div>` : ''}</td><td class="r">${fmtQty(it.qty, it.type)}</td><td class="r nw">${money(it.rate)}${it.type === 'labor' ? '<span class="per">/hr</span>' : ''}</td><td class="r nw amt">${money(it.amount)}</td></tr>`).join('')}
+      </tbody></table>`;
+    }
+    const groups = GROUPS.map(g => ({ ...g, title: g.title || d.words.labour, items: d.items.filter(i => (i.type === 'labor' || i.type === 'fee' || i.type === 'service' ? i.type : 'part') === g.type) })).filter(g => g.items.length);
+    return groups.map(g => {
+      const total = g.items.reduce((a, i) => a + (Number(i.amount) || 0), 0);
+      const hasNo = g.type === 'part' && g.items.some(i => i.part_no);
+      const cols = g.cols.map((c, n) => n === 1 && !hasNo ? null : c);
+      const hours = g.type === 'labor' ? g.items.reduce((a, i) => a + (Number(i.qty) || 0), 0) : 0;
+      return `<section class="lgroup lg-${g.type}">
+        <div class="lgh"><span class="lgt">${esc(g.title)}</span><span class="lgn">${g.type === 'labor' ? `${fmtQty(hours, 'labor')} hrs` : `${g.items.length} ${g.items.length === 1 ? 'item' : 'items'}`}</span></div>
+        <table class="items ${cls}"><thead><tr>
+          <th style="text-align:left"${cols[1] === null ? '' : ''}>${esc(cols[0])}</th>${cols[1] === null ? '' : `<th style="text-align:left;width:120px">${esc(cols[1])}</th>`}
+          <th class="r" style="width:64px">${esc(cols[2])}</th><th class="r" style="width:104px">${esc(cols[3])}</th><th class="r" style="width:104px">${esc(cols[4])}</th></tr></thead><tbody>
+          ${g.items.map(it => `<tr><td><span class="desc">${esc(it.description || '—')}</span>${g.type === 'service' && it.part_no ? `<div class="sub">Includes: ${esc(it.part_no)}</div>` : g.type !== 'part' && it.part_no ? `<div class="sub">${esc(it.part_no)}</div>` : ''}</td>${cols[1] === null ? '' : `<td class="pno">${esc(it.part_no || '')}</td>`}
+            <td class="r">${fmtQty(it.qty, g.type)}</td><td class="r nw">${money(it.rate)}${g.type === 'labor' ? '<span class="per">/hr</span>' : ''}</td><td class="r nw amt">${money(it.amount)}</td></tr>`).join('')}
+          </tbody><tfoot><tr class="lgtot"><td colspan="${cols[1] === null ? 3 : 4}" class="r">${esc(g.title)} total</td><td class="r nw">${money(total)}</td></tr></tfoot></table>
+      </section>`;
+    }).join('');
   }
   function totalRows(d) {
     const t = d.totals;
     return [
-      ...(d.showBreakdown ? [...(t.services ? [['Services', t.services]] : []), [d.words.labour, t.labor], ['Parts', t.parts], ...(t.fees ? [['Fees', t.fees]] : [])] : []),
+      ...(d.showBreakdown || d.layout !== 'list' ? [...(t.services ? [['Services', t.services]] : []), ...(t.labor ? [[d.words.labour, t.labor]] : []), ...(t.parts ? [['Parts', t.parts]] : []), ...(t.fees ? [['Shop supplies & fees', t.fees]] : [])] : []),
       ['Subtotal', t.subtotal], ...t.taxLines.map(x => [x.label, x.amount])
     ].map(([k, v]) => `<div class="trow"><span>${esc(k)}</span><span class="nw">${money(v)}</span></div>`).join('');
   }
@@ -197,7 +237,7 @@
   /* ---------- 4. Shop work order ---------- */
   function workOrder(d) {
     const v = d.vehicle || {};
-    const cell = (k, val, mono) => `<div style="padding:6px 10px;border-right:1px solid #CCC;border-bottom:1px solid #CCC"><div style="font-size:11px;color:#555">${k}</div><div style="font-weight:600;${mono ? "font-family:'IBM Plex Mono',monospace;font-size:12px" : ''}">${esc(val || '—')}</div></div>`;
+    const cell = (k, val, mono) => `<div style="padding:6px 10px;border-right:1px solid #CCC;border-bottom:1px solid #CCC;min-width:0"><div style="font-size:11px;color:#555">${k}</div><div style="font-weight:600;overflow-wrap:anywhere;${mono ? "font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:-.02em" : ''}">${esc(val || '—')}</div></div>`;
     return `<style>
       .inv-work{font-family:'IBM Plex Sans',Helvetica,Arial,sans-serif;padding:42px 50px 40px;color:#111}
       .inv-work .h,.inv-work .bx-h{font-size:11px;font-weight:700;letter-spacing:.08em;color:#D7141D;text-transform:uppercase;margin-bottom:4px}

@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS sent_log (
 
 const DEFAULT_SETTINGS = {
   flat_rate_services: '[]',
+  invoice_layout: 'grouped',
   shop_name: 'My Auto Repair',
   shop_address: '',
   shop_phone: '',

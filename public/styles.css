@@ -121,8 +121,9 @@ tr.click{cursor:pointer} tr.click:hover td{background:var(--hover)}
   .hide-sm{display:none}
   .show-sm{display:block}
   /* Line items become stacked cards on a phone */
-  table.items{min-width:0!important}
-  .items thead{display:none}
+  /* (only the editor's table — never the printed invoice, which keeps its column headings on every screen) */
+  table.items:not(.inv table){min-width:0!important}
+  table.items:not(.inv table) thead{display:none}
   .items tbody tr[data-i]{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px 10px;padding:12px;border-top:1px solid var(--line)}
   .items tbody tr[data-i] td{display:flex;flex-direction:column;gap:3px;padding:0!important;border:0}
   .items tbody tr[data-i] td::before{content:attr(data-label);font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;font-weight:600}

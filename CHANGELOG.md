@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.10.2
+
+**Clearer invoices: parts and labour are separated.**
+- **Grouped sections.** Every invoice style now groups lines into **Services**, **Labour**, **Parts** and **Shop supplies & fees**. Each section has its own column headings and a subtotal.
+- **The right columns for each section.** Labour shows **hours × rate per hour**, and parts get a **Part #** column. A flat-rate service shows what it includes.
+- **A breakdown by the totals.** Parts, labour, services and fees are listed before the subtotal and tax.
+- **The old layout is still there.** To keep the order you entered with a type label on every line, choose it in *Settings → How invoices look → Lines on the invoice*.
+
+**Fix: column headings disappeared on invoices made on a phone.** A phone-screen rule meant for the repair order editor also hid the invoice's headings. Headings also picked up the app's grey screen colour on some styles. Both are fixed.
+
+**Fix: a long VIN overlapped the next box** on the Work Order style.
+
 ## 1.10.1
 
 **Text the invoice as a picture.** On the Android app, texting a customer now attaches a picture of the invoice by default (one per page). Pictures arrive on any phone, while many carriers and iPhones won't take a PDF in a text. You can still choose *As a PDF* or *Text only*.

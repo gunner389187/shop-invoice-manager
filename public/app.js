@@ -961,7 +961,7 @@ function invoiceData(inv, s) {
       mi_in: odo[0] ? `${odo[0]}` : '', mi_out: odo[1] ? `${odo[1]}` : '',
       odo: odo[0] ? `${s.distance_unit === 'km' ? 'Odometer' : 'Mileage'} ${odo[0]}${odo[1] && odo[1] !== odo[0] ? ' → ' + odo[1] : ''} ${unit}` : '' } : null,
     tech: inv.tech, concern: inv.concern, notes: inv.notes_customer,
-    items: inv.items.map(it => ({ type: it.type, typeLabel: it.type === 'labor' ? labour : it.type === 'fee' ? 'Fee' : it.type === 'service' ? 'Service' : 'Part', description: it.description,
+    items: inv.items.map(it => ({ type: it.type, typeLabel: it.type === 'labor' ? labour : it.type === 'fee' ? 'Fee' : it.type === 'service' ? 'Service' : 'Part', description: it.description, part_no: it.part_no || '',
       sub: [it.part_no, it.type === 'labor' && Number(it.qty) !== 1 ? `${it.qty} hrs` : ''].filter(Boolean).join(' · '), qty: it.qty, rate: it.rate, amount: r2((Number(it.qty) || 0) * (Number(it.rate) || 0)) })),
     totals: { labor: t.labor, parts: t.parts, fees: t.fees, services: t.services, subtotal: t.subtotal, total: t.total, paid: t.paid, balance: t.balance,
       taxLines: [{ label: `${inv.tax1_label || 'Sales tax'} (${Number(inv.tax_rate) || 0}%)`, amount: t.tax1 ?? t.tax },
@@ -970,6 +970,7 @@ function invoiceData(inv, s) {
     inspection: (inv.inspections || []).some(x => x.status) ? { counts, flagged } : null,
     photos: (inv.photos || []).filter(p => p.on_invoice).map(p => ({ src: photoSrc(p.file), caption: p.caption })),
     words: { item: 'Item', labour, odo: s.distance_unit === 'km' ? 'Odometer' : 'Mileage' },
+    layout: s.invoice_layout === 'list' ? 'list' : 'grouped',
     showBreakdown: false
   };
 }
@@ -1287,7 +1288,12 @@ async function setLook(s) {
   view.innerHTML = setPage('How invoices look', 'Tap a style to use it for every printed and emailed invoice. You can still switch styles on any single invoice when you print it.', `
     ${styleCard(s)}
     <form class="card pad stack" id="lookF" style="gap:14px">
-      <h2 class="set-h">Words printed on every invoice</h2>
+      <h2 class="set-h">Lines on the invoice</h2>
+      <div class="stack" style="gap:8px">
+        <label class="check"><input type="radio" name="invoice_layout" value="grouped" ${s.invoice_layout !== 'list' ? 'checked' : ''}> <span><strong>Grouped into ${LAB()} and Parts</strong> (clearest for customers) — separate sections for services, ${LAB().toLowerCase()}, parts and shop supplies, each with its own subtotal</span></label>
+        <label class="check"><input type="radio" name="invoice_layout" value="list" ${s.invoice_layout === 'list' ? 'checked' : ''}> <span><strong>In the order you entered them</strong> — one list, with a ${LAB()} / Part / Fee label on every line</span></label>
+      </div>
+      <h2 class="set-h" style="margin-top:8px">Words printed on every invoice</h2>
       <div class="field"><label for="s_warranty_text">Warranty</label><textarea class="input" id="s_warranty_text" name="warranty_text" rows="3">${esc(s.warranty_text)}</textarea><span class="hint">For example: 12 months / 20,000 km on parts and labour.</span></div>
       ${fld(s, 'invoice_footer', 'Thank-you line at the bottom', '', 'For example: Thanks for your business!')}
       ${saveBar()}
