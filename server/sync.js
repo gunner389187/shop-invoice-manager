@@ -249,7 +249,7 @@ function createSync({ db, setting, setSetting, port, photosDir, log = console })
               shop: Object.fromEntries(SHOP_KEYS.map(k => [k, setting(k)])),
               shop_ready: setting('setup_done') === '1' && !DEFAULT_NAMES.includes(String(setting('shop_name') || '').trim()) })
           });
-        } catch (e) { throw new Error(e.name === 'AbortError' ? 'The shop computer took too long to answer. It will try again in a minute.' : 'Can’t reach the shop computer right now — is it turned on, and is this device on the shop Wi-Fi? Everything you do is kept and will sync next time.'); }
+        } catch (e) { throw new Error(e.name === 'AbortError' ? 'The shop computer took too long to answer. It will try again in a minute.' : reachError(e, url) + ' Everything you do is kept and will sync next time.'); }
         finally { clearTimeout(timer); }
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || 'Sync failed (' + res.status + ')');
@@ -273,17 +273,31 @@ function createSync({ db, setting, setSetting, port, photosDir, log = console })
     })();
     return running;
   }
+  // Turns a failed connection into a message that says what to check.
+  function reachError(e, url) {
+    const m = String((e && (e.message || e.name)) || '');
+    const where = url.replace(/^https?:\/\//, '');
+    if (/refused/i.test(m)) return `The shop computer at ${where} answered but Shop Invoice Manager isn’t running there. Open the app on the shop computer and try again.`;
+    if (/abort|timed? ?out|timeout|unreachable|no route|EHOSTUNREACH|ENETUNREACH/i.test(m))
+      return `Couldn’t reach the shop computer at ${where}. Check that: this phone is on the same Wi-Fi as the computer (not mobile data); the address matches the one shown on the computer exactly; Windows Firewall allows Shop Invoice Manager on Private networks (and the Wi-Fi is set to Private in Windows); and any VPN on the computer is turned off.`;
+    if (/ENOTFOUND|resolve|unknown host/i.test(m)) return `“${where}” isn’t an address this phone can find. Type the numbers shown on the shop computer, like 192.168.1.20:4100.`;
+    return `Couldn’t reach the shop computer at ${where}. Check the address, that the app is open on the computer, and that both are on the same Wi-Fi.`;
+  }
   async function connect({ url, code }) {
-    url = String(url || '').trim().replace(/\/$/, '');
-    if (!/^https?:\/\//.test(url)) url = 'http://' + url;
-    if (!/:\d+$/.test(url.replace(/^https?:\/\//, ''))) url += ':' + 4100;
+    url = String(url || '').trim().replace(/\s+/g, '');
+    if (!/^https?:\/\//i.test(url)) url = 'http://' + url;
+    try { const u = new URL(url); url = `${u.protocol}//${u.hostname}:${u.port || 4100}`; } catch { throw httpErr(400, 'That address doesn’t look right. Type it as shown on the shop computer, like 192.168.1.20:4100.'); }
+    code = String(code || '').replace(/\D/g, '');
+    if (code.length !== 6) throw httpErr(400, 'The pairing code is the 6 numbers shown on the shop computer.');
     let res;
+    const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), 12000);
     try {
       res = await fetch(url + '/api/sync/pair', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ctrl.signal,
         body: JSON.stringify({ code, device_id: deviceId(), name: os.hostname() })
       });
-    } catch { throw httpErr(502, 'Couldn’t reach ' + url + '. Check the address and that both computers are on the same network.'); }
+    } catch (e) { throw httpErr(502, reachError(e, url)); }
+    finally { clearTimeout(timer); }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw httpErr(res.status, data.error || 'Pairing failed');
     setSetting('sync_role', 'client');

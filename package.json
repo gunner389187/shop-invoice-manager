@@ -1,7 +1,7 @@
 {
   "name": "shop-invoice-manager",
   "productName": "Shop Invoice Manager",
-  "version": "1.10.3",
+  "version": "1.10.4",
   "description": "Invoices, repair orders, inspections and service reminders for an independent auto repair shop. Runs on your own computer, works on your phone, syncs over shop Wi-Fi.",
   "main": "main.js",
   "author": "Shop Invoice Manager",

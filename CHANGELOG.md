@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.10.4
+
+**Fixes for phones that can't connect to the shop computer.**
+- **The right address.** The pairing screen showed the first network address Windows listed. On many PCs that's a virtual adapter (VirtualBox, VMware, Hyper-V/WSL, Docker, Bluetooth, the Windows hotspot or a VPN), and a phone can never reach it. Now the real Wi-Fi or Ethernet address is shown first and virtual ones are left out. Any other real addresses are listed as alternatives.
+- **"Can phones reach this computer?" check.** It's on *Settings → Phones & other computers* (Windows) and shows whether Windows treats the Wi-Fi as **Public**, which blocks phones, with a button to change it. It also shows whether **Windows Firewall** blocks the app, with a **Let phones through Windows Firewall** button that removes old block rules and allows the app on Private networks.
+- **Messages that say what's wrong.** When the phone can't connect, it tells you whether the app isn't running on the computer, whether the address or network is wrong or blocked by the firewall or a VPN, or whether the address can't be found. The address and 6-digit code are also checked before trying.
+
 ## 1.10.3
 
 **Fix: pairing with a new, empty shop computer reset the phone's shop details.** When syncing, a phone takes its shop settings (name, logo, taxes, rates, flat-rate services and invoice look) from the shop computer. If that computer had never been set up, the phone got the blank defaults ("My Auto Repair"). Now a computer with no customers or invoices that was never set up takes the shop details from the phone instead. After that, changes made on the computer reach the phone as before.

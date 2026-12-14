@@ -19,7 +19,7 @@ function isLocal(req) {
   return a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
 }
 
-async function createServer({ dataDir, port, renderPdf = null, secrets = { encrypt: s => s, decrypt: s => s }, dbOptions = {}, platform = 'desktop', host = '0.0.0.0', testMode = false, seedSettings = null, realUrl = '', onTestReset = null, standalone = false }) {
+async function createServer({ dataDir, port, renderPdf = null, secrets = { encrypt: s => s, decrypt: s => s }, dbOptions = {}, platform = 'desktop', host = '0.0.0.0', testMode = false, seedSettings = null, realUrl = '', onTestReset = null, standalone = false, windows = null }) {
   const photosDir = path.join(dataDir, 'photos');
   const db = await openDatabase(dataDir, dbOptions);
   const setting = k => (db.get('SELECT value FROM settings WHERE key = ?', [k]) || {}).value;
@@ -150,14 +150,28 @@ async function createServer({ dataDir, port, renderPdf = null, secrets = { encry
     res.json({ ok: true, remote_enabled: true });
   });
   api.get('/network', localOnly, (req, res) => {
+    // Real Wi-Fi / Ethernet addresses first. Virtual adapters (VirtualBox, VMware, Hyper-V/WSL, Docker,
+    // Bluetooth, the Windows hotspot, VPNs) are marked so the app never tells a phone to use one of those.
+    const VIRTUAL = /virtualbox|vmware|vmnet|vethernet|hyper-v|wsl|docker|bluetooth|loopback|local area connection\*|tap|tun|wireguard|surfshark|nord|proton|openvpn|zerotier|hamachi|radmin|vpn|npcap/i;
     const urls = [];
     for (const [name, addrs] of Object.entries(os.networkInterfaces())) {
       for (const a of addrs || []) {
-        if (a.family === 'IPv4' && !a.internal) urls.push({ name, url: `http://${a.address}:${port}`, tailscale: a.address.startsWith('100.') });
+        if (a.family !== 'IPv4' && a.family !== 4) continue;
+        if (a.internal || a.address.startsWith('169.254.')) continue;
+        const tailscale = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(a.address) || /tailscale/i.test(name);
+        const isPrivate = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a.address);
+        const virtual = !tailscale && (VIRTUAL.test(name) || a.address.startsWith('192.168.56.'));
+        const rank = tailscale ? 8 : virtual ? 9 : /wi-?fi|wlan|wireless/i.test(name) ? 0 : /ethernet|^en|^eth/i.test(name) ? 1 : isPrivate ? 2 : 5;
+        urls.push({ name, url: `http://${a.address}:${port}`, tailscale, virtual, rank });
       }
     }
+    urls.sort((x, y) => x.rank - y.rank);
     res.json({ hostname: os.hostname(), port, urls, dataDir });
   });
+  // Windows only (the desktop app passes these helpers in): network type and firewall, so phones can connect.
+  api.get('/windows/network', localOnly, wrap(async () => (windows ? { available: true, ...(await windows.network()) } : { available: false })));
+  api.post('/windows/firewall', localOnly, wrap(async () => (windows ? windows.allowFirewall() : { ok: false, error: 'Only on Windows.' })));
+  api.post('/windows/open', localOnly, wrap(async req => (windows ? (req.body?.what === 'firewall' ? windows.openFirewallSettings() : windows.openNetworkSettings()) : { ok: false })));
   api.get('/sync/status', localOnly, (req, res) => res.json(sync.status()));
   api.get('/sync/discover', localOnly, wrap(() => sync.discover()));
   api.post('/sync/pairing-code', localOnly, (req, res) => res.json(sync.newPairingCode()));

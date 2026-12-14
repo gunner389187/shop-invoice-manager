@@ -1536,7 +1536,8 @@ async function setInspection(s) {
 async function setDevices(s, sy) {
   if (PHONE()) { view.innerHTML = setPage('Sync with the shop computer', '', syncCard(sy)); wireSyncCard(sy); return; }
   const net = await api('/network');
-  PAIR_ADDR = ((net.urls.find(u => !u.tailscale) || net.urls[0] || {}).url || '').replace(/^https?:\/\//, '');
+  PAIR_ALT = net.urls.filter(u => !u.tailscale && !u.virtual).slice(1).map(u => u.url.replace(/^https?:\/\//, ''));
+  PAIR_ADDR = ((net.urls.find(u => !u.tailscale && !u.virtual) || net.urls.find(u => !u.tailscale) || net.urls[0] || {}).url || '').replace(/^https?:\/\//, '');
   view.innerHTML = setPage('Phones &amp; other computers', 'There are two ways to use the app on other devices. Most shops only need the first.', `
     <section class="card pad stack" style="gap:12px">
       <div class="li-top"><h2 class="set-h">1. Look at invoices from a phone or tablet</h2>${s.remote_enabled ? '<span class="pill completed">On</span>' : '<span class="pill estimate">Off</span>'}</div>
@@ -1547,20 +1548,52 @@ async function setDevices(s, sy) {
         ${s.remote_enabled ? '<button class="btn danger" id="offPin">Turn off</button>' : ''}
       </div>
       <label class="check"><input type="checkbox" id="remoteEdit" ${s.remote_edit === '1' ? 'checked' : ''}> Let phones make changes too (otherwise they can only look)</label>
-      ${s.remote_enabled ? `<div><div class="label" style="margin-bottom:6px">Type this into the phone’s browser</div>${net.urls.filter(u => !u.tailscale).map(u => `<div class="addr">${esc(u.url)}</div>`).join('') || '<div class="muted small">This computer isn’t connected to a network.</div>'}</div>` : ''}
+      ${s.remote_enabled ? `<div><div class="label" style="margin-bottom:6px">Type this into the phone’s browser</div>${net.urls.filter(u => !u.tailscale && !u.virtual).map(u => `<div class="addr">${esc(u.url)}</div>`).join('') || '<div class="muted small">This computer isn’t connected to a network.</div>'}</div>` : ''}
       <details class="more"><summary>Using it away from the shop</summary><div class="hint" style="margin-top:8px">Install the free Tailscale app on this computer and your phone and sign in to the same account on both. Then use this address instead: ${net.urls.filter(u => u.tailscale).map(u => `<span class="addr">${esc(u.url)}</span>`).join(' ') || '(it appears here once Tailscale is running)'}.</div></details>
     </section>
     <section class="card pad stack" style="gap:6px">
       <h2 class="set-h">2. Keep a full copy on the Android app or another computer</h2>
       <div class="hint">The Android app (or a second computer at the front desk) keeps its own complete copy — every invoice, customer and photo — so it can be searched anywhere, even with no internet, and each one is a backup of the other. Changes swap automatically whenever they’re on the same Wi-Fi. Tap <strong>Pair a new device</strong> below to connect one.</div>
-      ${net.urls[0] ? `<div class="hint">Phone app: on a phone connected to the shop Wi-Fi, open <span class="addr">${esc(net.urls[0].url)}/phone</span></div>` : ''}
+      ${PAIR_ADDR ? `<div class="hint">Phone page: on a phone connected to the shop Wi-Fi, open <span class="addr">http://${esc(PAIR_ADDR)}/phone</span></div>` : ''}
     </section>
+    <section class="card pad stack" id="netCheck" style="gap:10px" hidden></section>
     ${syncCard(sy).replace('Sync between devices', 'Synced devices')}
     <div class="hint">If Windows asks whether to let Shop Invoice Manager through the firewall, choose <strong>Private networks</strong>.</div>`);
   $('#setPin').onclick = async () => { try { await api('/settings/pin', { method: 'POST', body: { pin: $('#pin').value } }); await loadSettings(); toast('Phone access is on'); router(); } catch (e) { toast(e.message); } };
   $('#offPin')?.addEventListener('click', async () => { if (!confirm('Turn off phone access? Phones that are signed in will be signed out.')) return; await api('/settings/pin', { method: 'POST', body: { pin: '' } }); await loadSettings(); toast('Phone access is off'); router(); });
   $('#remoteEdit').onchange = async e => { await saveSettings({ remote_edit: e.target.checked ? '1' : '0' }); };
   wireSyncCard(sy);
+  drawNetCheck();
+}
+
+// Windows: is the Wi-Fi Private, and does the firewall let phones in? (The two usual reasons a phone can't connect.)
+async function drawNetCheck() {
+  const box = $('#netCheck'); if (!box) return;
+  let n; try { n = await api('/windows/network'); } catch { return; }
+  if (!n.available) return;
+  const nets = (n.networks || []).filter(x => x.name);
+  const pub = nets.filter(x => x.category === 'Public');
+  const fw = n.firewall;
+  const ok = !pub.length && fw === 'allowed';
+  box.hidden = false;
+  box.innerHTML = `<div class="li-top"><h2 class="set-h">Can phones reach this computer?</h2>${ok ? '<span class="pill completed">Ready</span>' : '<span class="pill estimate">Needs a fix</span>'}</div>
+    <div class="stack" style="gap:8px">
+      ${nets.length ? nets.map(x => `<div class="li-top"><span><strong>${esc(x.name)}</strong> <span class="small muted">(${esc(x.adapter || '')})</span></span>${x.category === 'Public'
+        ? '<span class="pill estimate">Public — phones blocked</span>' : `<span class="pill completed">${esc(x.category)}</span>`}</div>`).join('') : '<div class="small muted">Not connected to a network.</div>'}
+      ${pub.length ? `<div class="hint">Windows blocks other devices on a <strong>Public</strong> network. Open Wi-Fi settings, click the network, and choose <strong>Private network</strong>.</div>
+        <div><button class="btn" id="openNet">Open network settings</button></div>` : ''}
+      <div class="li-top"><span><strong>Windows Firewall</strong></span>${fw === 'allowed' ? '<span class="pill completed">Allowed</span>' : fw === 'blocked' ? '<span class="pill estimate">Blocked</span>' : '<span class="pill estimate">Not set up</span>'}</div>
+      ${fw !== 'allowed' ? `<div class="hint">${fw === 'blocked' ? 'Windows Firewall is blocking Shop Invoice Manager, so phones can’t connect.' : 'Windows Firewall may stop phones connecting.'} This button fixes it — Windows will ask “Do you want to allow this app to make changes?”; choose <strong>Yes</strong>.</div>
+        <div><button class="btn primary" id="fixFw">Let phones through Windows Firewall</button></div>` : ''}
+      <div class="hint">Also: turn off any VPN on this computer (like Surfshark or NordVPN) while syncing, and keep the phone on the same Wi-Fi.</div>
+    </div>`;
+  $('#openNet', box)?.addEventListener('click', () => api('/windows/open', { method: 'POST', body: { what: 'network' } }));
+  $('#fixFw', box)?.addEventListener('click', async e => {
+    e.target.disabled = true; e.target.textContent = 'Waiting for Windows…';
+    try { const r = await api('/windows/firewall', { method: 'POST' }); toast(r.ok ? 'Phones can now reach this computer' : (r.error || 'That didn’t work')); }
+    catch (err) { toast(err.message); }
+    drawNetCheck();
+  });
 }
 
 /* ----- Backups ----- */
@@ -1833,7 +1866,7 @@ function syncCard(sy) {
   }
   return `<section class="card pad stack" style="gap:12px" id="syncCard">
     <h2 style="font-size:16px">Sync between devices</h2>
-    <div>This is the <strong>main shop computer</strong>. Other computers (and the phone apps, later) keep their own copy and sync with it whenever they’re on the same network.</div>
+    <div>This is the <strong>main shop computer</strong>. The Android app and any other computers keep their own complete copy and sync with it whenever they’re on the same Wi-Fi.</div>
     <div class="row" style="gap:10px;align-items:center">
       <button class="btn dark" id="pairBtn">Pair a new device</button>
       <div id="pairCode">${sy.pairing ? pairCodeHtml(sy.pairing) : ''}</div>
@@ -1859,11 +1892,11 @@ function syncCard(sy) {
     </details>
   </section>`;
 }
-let PAIR_ADDR = '';
+let PAIR_ADDR = '', PAIR_ALT = [];
 function pairCodeHtml(p) {
   const mins = Math.max(1, Math.round((p.expires - Date.now()) / 60000));
   return `<div class="pair-box"><div><div class="label">Pairing code</div><div class="pair-code">${esc(p.code)}</div></div>
-    ${PAIR_ADDR ? `<div><div class="label">Shop computer address</div><div class="pair-code sm">${esc(PAIR_ADDR)}</div></div>` : ''}
+    ${PAIR_ADDR ? `<div><div class="label">Shop computer address</div><div class="pair-code sm">${esc(PAIR_ADDR)}</div>${PAIR_ALT.length ? `<div class="small muted" style="margin-top:4px">If that one doesn’t connect, try ${PAIR_ALT.map(esc).join(' or ')}</div>` : ''}</div>` : '<div class="small muted">This computer isn’t connected to a network. Connect it to the shop Wi-Fi or a network cable first.</div>'}
     <div class="small muted" style="flex-basis:100%">On the phone: <strong>Settings → Sync with the shop computer</strong>, type these in and tap <strong>Connect and sync</strong>. The code works once and expires in ${mins} min.</div></div>`;
 }
 function wireSyncCard(sy) {

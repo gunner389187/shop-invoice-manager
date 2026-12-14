@@ -1,6 +1,7 @@
 'use strict';
 const { app, BrowserWindow, Menu, Tray, shell, dialog, nativeImage, nativeTheme, safeStorage } = require('electron');
 const path = require('path');
+const { execFile } = require('child_process');
 const { createServer } = require('./server/app');
 
 const PORT = Number(process.env.SHOP_PORT) || 4100;
@@ -76,9 +77,46 @@ function renderPdf(invoiceId, style, port = PORT) {
   return job;
 }
 
+// ---------- Windows network helpers (so phones on the Wi-Fi can reach this computer) ----------
+function ps(command, timeout = 15000) {
+  return new Promise(resolve => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command],
+    { windowsHide: true, timeout }, (err, stdout, stderr) => resolve({ ok: !err, out: String(stdout || '').trim(), err: String(stderr || (err && err.message) || '').trim() })));
+}
+const windowsHelpers = process.platform !== 'win32' ? null : {
+  // Which networks this computer is on, and whether Windows treats each as Private (phones can connect) or Public (blocked).
+  async network() {
+    const r = await ps("Get-NetConnectionProfile | Select-Object Name,InterfaceAlias,NetworkCategory,IPv4Connectivity | ConvertTo-Json -Compress");
+    let list = [];
+    try { const j = JSON.parse(r.out || '[]'); list = (Array.isArray(j) ? j : [j]).map(n => ({ name: n.Name, adapter: n.InterfaceAlias, category: ({ 0: 'Public', 1: 'Private', 2: 'Domain' })[n.NetworkCategory] ?? String(n.NetworkCategory) })); } catch {}
+    const fw = await ps(`$p='${process.execPath.replace(/'/g, "''")}'; Get-NetFirewallApplicationFilter -Program $p -ErrorAction SilentlyContinue | Get-NetFirewallRule | Where-Object Direction -eq 'Inbound' | Select-Object Action,Enabled,Profile | ConvertTo-Json -Compress`);
+    let rules = [];
+    try { const j = JSON.parse(fw.out || '[]'); rules = (Array.isArray(j) ? j : [j]).filter(Boolean).map(x => ({ action: ({ 2: 'Allow', 4: 'Block' })[x.Action] ?? String(x.Action), enabled: String(x.Enabled) === '1' || x.Enabled === true || String(x.Enabled) === 'True', profile: x.Profile })); } catch {}
+    const blocked = rules.some(x => x.enabled && x.action === 'Block');
+    const allowed = rules.some(x => x.enabled && x.action === 'Allow');
+    return { networks: list, firewall: blocked ? 'blocked' : allowed ? 'allowed' : 'unknown', exe: process.execPath };
+  },
+  // Removes any old "block" rules for this app and allows it (and port ${PORT}) on Private and Domain networks.
+  // Windows shows its "Do you want to allow this app to make changes" prompt first.
+  async allowFirewall() {
+    const exe = process.execPath.replace(/"/g, '');
+    const cmds = [
+      `netsh advfirewall firewall delete rule name=all program="${exe}"`,
+      `netsh advfirewall firewall delete rule name="Shop Invoice Manager (port ${PORT})"`,
+      `netsh advfirewall firewall add rule name="Shop Invoice Manager" dir=in action=allow program="${exe}" enable=yes profile=private,domain`,
+      `netsh advfirewall firewall add rule name="Shop Invoice Manager (port ${PORT})" dir=in action=allow protocol=TCP localport=${PORT} enable=yes profile=private,domain`
+    ].join(' & ');
+    const r = await ps(`$p = Start-Process -FilePath cmd.exe -ArgumentList '/c ${cmds.replace(/'/g, "''")}' -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode`, 60000);
+    if (!r.ok && /cancel/i.test(r.err)) return { ok: false, error: 'Windows didn’t get permission (the “allow changes” prompt was declined).' };
+    const after = await windowsHelpers.network();
+    return { ok: after.firewall === 'allowed', firewall: after.firewall, error: after.firewall === 'allowed' ? '' : 'Windows didn’t accept the change. Try again, or allow “Shop Invoice Manager” in Windows Security → Firewall → Allow an app through firewall.' };
+  },
+  openNetworkSettings() { shell.openExternal('ms-settings:network-status'); return { ok: true }; },
+  openFirewallSettings() { execFile('control.exe', ['firewall.cpl'], { windowsHide: false }, () => {}); return { ok: true }; }
+};
+
 app.whenReady().then(async () => {
   try {
-    srv = await createServer({ dataDir: path.join(app.getPath('userData'), 'data'), port: PORT, renderPdf, secrets });
+    srv = await createServer({ dataDir: path.join(app.getPath('userData'), 'data'), port: PORT, renderPdf, secrets, windows: windowsHelpers });
   } catch (err) {
     dialog.showErrorBox('Could not start', err.code === 'EADDRINUSE'
       ? `Port ${PORT} is already in use. Is Shop Invoice Manager already running?`
