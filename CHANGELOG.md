@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.10.3
+
+**Fix: pairing with a new, empty shop computer reset the phone's shop details.** When syncing, a phone takes its shop settings (name, logo, taxes, rates, flat-rate services and invoice look) from the shop computer. If that computer had never been set up, the phone got the blank defaults ("My Auto Repair"). Now a computer with no customers or invoices that was never set up takes the shop details from the phone instead. After that, changes made on the computer reach the phone as before.
+
 ## 1.10.2
 
 **Clearer invoices: parts and labour are separated.**

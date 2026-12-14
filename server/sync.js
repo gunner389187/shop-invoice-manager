@@ -166,10 +166,21 @@ function createSync({ db, setting, setSetting, port, photosDir, log = console })
     if (!d) throw httpErr(401, 'This device is not paired (or was removed). Pair it again.');
     return d;
   }
+  const DEFAULT_NAMES = ['', 'My Auto Repair'];
+  function hubIsBlank() {
+    const n = t => (db.get(`SELECT COUNT(*) AS n FROM ${t}`) || {}).n || 0;
+    return n('customers') === 0 && n('invoices') === 0 && (setting('setup_done') !== '1' || DEFAULT_NAMES.includes(String(setting('shop_name') || '').trim()));
+  }
   function exchange(req) {
     if (role() !== 'hub') throw httpErr(409, 'That computer is no longer the main shop computer.');
     const dev = authDevice(req);
     const b = req.body || {};
+    // A brand-new main computer (never set up, no customers or invoices) takes the shop's details from the
+    // device that's already in use, instead of handing it the blank defaults.
+    if (b.shop && b.shop_ready && hubIsBlank()) {
+      for (const k of SHOP_KEYS) if (b.shop[k] != null) setSetting(k, b.shop[k]);
+      setSetting('setup_done', '1');
+    }
     const stats = apply({ rows: b.rows, tombs: b.tombs }, { asHub: true });
     db.run("UPDATE sync_devices SET last_seen = datetime('now') WHERE id = ?", [dev.id]);
     const out = collect(Number(b.since) || 0);
@@ -234,7 +245,9 @@ function createSync({ db, setting, setSetting, port, photosDir, log = console })
           res = await fetch(url.replace(/\/$/, '') + '/api/sync/exchange', {
             method: 'POST', signal: ctrl.signal,
             headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
-            body: JSON.stringify({ since: Number(setting('sync_last_pulled')) || 0, device_id: deviceId(), ...local })
+            body: JSON.stringify({ since: Number(setting('sync_last_pulled')) || 0, device_id: deviceId(), ...local,
+              shop: Object.fromEntries(SHOP_KEYS.map(k => [k, setting(k)])),
+              shop_ready: setting('setup_done') === '1' && !DEFAULT_NAMES.includes(String(setting('shop_name') || '').trim()) })
           });
         } catch (e) { throw new Error(e.name === 'AbortError' ? 'The shop computer took too long to answer. It will try again in a minute.' : 'Can’t reach the shop computer right now — is it turned on, and is this device on the shop Wi-Fi? Everything you do is kept and will sync next time.'); }
         finally { clearTimeout(timer); }
