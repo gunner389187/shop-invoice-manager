@@ -29,6 +29,23 @@ jobs:
           node-version: 20
           cache: npm
 
+      - name: Built-in online sync details (optional)
+        # Add repository secrets CLOUD_API_KEY and CLOUD_PROJECT_ID (Settings → Secrets and variables → Actions)
+        # and every device only needs the shop's username and password. Without them, the app asks for the
+        # Firebase details once on each device. A cloud-config.json committed to the repo works too.
+        shell: bash
+        env:
+          CLOUD_API_KEY: ${{ secrets.CLOUD_API_KEY }}
+          CLOUD_PROJECT_ID: ${{ secrets.CLOUD_PROJECT_ID }}
+        run: |
+          if [ -n "$CLOUD_API_KEY" ] && [ -n "$CLOUD_PROJECT_ID" ]; then
+            node -e "require('fs').writeFileSync('cloud-config.json', JSON.stringify({apiKey: process.env.CLOUD_API_KEY, projectId: process.env.CLOUD_PROJECT_ID}))"
+            echo "Online sync details built in for project $CLOUD_PROJECT_ID"
+          elif [ ! -f cloud-config.json ]; then
+            echo '{}' > cloud-config.json
+            echo "No built-in online sync details; each device asks once."
+          fi
+
       - name: Install
         run: npm ci
 

@@ -25,8 +25,9 @@ It runs on the shop computer, so there's no monthly fee and no internet needed. 
 | ✉️ **Email or text invoices** | Send a PDF invoice by email, or a text with the total. |
 | 🔔 **Remind customers about service** | The app sees who's due for an oil change or other service and lists them for you. |
 | 🎨 **Professional PDFs** | Eight invoice styles with your logo. |
-| 📱 **Android app** | For the business phone, like a Samsung Galaxy S23. It keeps a full copy of every invoice, syncs with the shop computer over Wi-Fi, and texts or emails invoices with the PDF attached. |
-| 💾 **Your data stays yours** | Everything is stored on your computer, with an automatic backup every day. |
+| ☁️ **Online sync with a shop account** | Sign in on every computer and phone with one username and password. Each one keeps a full copy and stays in step over the internet, through your own free Google Firebase project. |
+| 📱 **Android app** | For the business phone, like a Samsung Galaxy S23. It keeps a full copy of every invoice, syncs online with your other devices, and texts or emails invoices from the business number. |
+| 💾 **Your data stays yours** | Everything is stored on your own devices and in your own Firebase project, with an automatic backup every day. |
 | 🧪 **Test mode** | Practise on made-up customers and invoices without touching real records. |
 
 ---
@@ -80,22 +81,28 @@ Pick a style for every invoice, or switch styles for a single invoice when you p
 
 ---
 
+## Online sync
+
+Create one **shop account**, then sign in on the Windows app, the Android app and any other computer. Each device keeps a complete copy of every invoice, customer, vehicle and photo, so it still works with no signal. Changes are shared over the internet within seconds.
+
+Your records live in your **own free Google Firebase project**, which takes about 10 minutes to set up once. Step-by-step instructions are in **[CLOUD-SETUP.md](CLOUD-SETUP.md)**, and the app shows the same steps under *Settings → Account & online sync*.
+
 ## On your phone
 
 **The Android app** (for phones like the Samsung Galaxy S23) is the whole shop in your pocket. It keeps its own complete copy of every invoice, customer and photo, so you can look anything up away from the shop, even with no internet.
 
-- **Syncs with the shop computer** whenever they're on the same Wi-Fi, so each is a full backup of the other. Pair once with a 6-digit code.
+- **Syncs online** with the shop computer and any other device signed in to the shop account, from anywhere with signal. Each one is a full backup of the others.
 - **Texts invoices from the business number.** *Send → Text message* opens Messages with the PDF attached and the message filled in.
 - **Emails invoices** the same way, through your email app.
 - **Uses the camera** for inspection photos, and prints or shares a PDF of any invoice.
-- **Handles a full shop's records**: 8,000 invoices copy over from the computer in about 5 seconds.
+- **Handles a full shop's records**: tested with 5,000 invoices on the phone, and the app still opens in under half a second.
 
 Download the APK from the [Releases page](../../releases/latest). There are install steps in [android/README.md](android/README.md).
 
 **Other phones and tablets** can also:
 
 - **Just look things up.** Turn on phone access in Settings and set a PIN. Then open the address it shows in the phone's browser while on the shop Wi-Fi. Nothing is stored on the phone.
-- **Use the phone page.** It's the same app in a web page. It keeps its own copy and can sync with the Windows app. A second computer at the front desk can sync the same way.
+- **Use the phone page.** It's the same app in a web page. It keeps its own copy and can sign in to the shop account to sync, like any other device.
 
 ![The app on a phone: home screen, a repair order and Settings](docs/screenshots/phone.png)
 
@@ -171,7 +178,7 @@ GitHub builds the **Android APK** automatically (see `.github/workflows/android.
 - Plain HTML, CSS and JavaScript in `public/`. The desktop window and phones load the same pages.
 - The **phone version** is the same server code bundled with esbuild into a single HTML file, with data stored in IndexedDB.
 - The **Android app** loads that page from inside the APK and adds a small JavaScript bridge (`window.AndroidApp`) for things a web page can't do on its own.
-- **Sync** connects devices to one main computer. Devices pair with a 6-digit code, find each other with mDNS on the local network, and the most recent change wins.
+- **Online sync** uses the Firebase REST APIs directly (no SDK): Identity Toolkit for the shop account, and Firestore for records (`shops/{uid}/rows`), photos and shop settings. Every device keeps a full copy. Uploads go in batches of up to 400, and downloads page through records in time order. The most recent change wins. Invoice-number clashes are settled the same way on every device. Firestore security rules limit each account to its own records. Setup steps are in [CLOUD-SETUP.md](CLOUD-SETUP.md).
 - **Security:** requests from the shop computer itself are trusted. Every other device signs in with a PIN, stored as a salted scrypt hash. Email and Twilio passwords are encrypted with Windows DPAPI.
 - **Outside services:** VIN lookup uses the free NHTSA vPIC service. Email goes through your own email account (SMTP), and texts go through Twilio.
 

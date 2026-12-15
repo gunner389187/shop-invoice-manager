@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.11.0
+
+**Online sync with a shop account.** Create one account for the shop, then sign in on the Windows app, the Android app and any other computer. Each one keeps a complete copy of every invoice, customer, vehicle, photo and shop setting. Changes are shared over the internet within seconds, from anywhere with signal.
+- **Your own Firebase project.** Records are stored in the shop's own free Google Firebase project, and security rules let each account see only its own records. The app walks you through setup, with a *Copy the rules* button, and [CLOUD-SETUP.md](CLOUD-SETUP.md) has the same steps. You can also build the Firebase details into the apps through GitHub secrets, so devices only need the username and password.
+- **Sign in from the welcome screen.** A new phone or computer can tap *Sign in instead*, and everything comes over, including the shop details, logo, taxes and flat-rate services.
+- **Works offline.** Changes wait while there's no signal and go up when it's back. *Settings → Account & online sync* shows when the device last synced, what's waiting, and any problem in plain words: a wrong password, no internet, a Firebase setup mistake or the free plan's daily limit. The sidebar shows the sync status at a glance.
+- **Conflicts are settled the same way everywhere.** The newest change wins. If two devices make the same invoice number while offline, one keeps it and the other gets the next free number.
+- **Big shops are fine.** A test shop with 5,000 invoices (parts, labour and payments, about 19,000 records) uploaded in batches, and a new device downloaded all of it with totals matching to the cent. Real speed depends on the internet connection. A sync with nothing new costs one read, so normal use stays far inside the free plan.
+- **Wi-Fi pairing is retired.** Online sync replaces the 6-digit pairing, so a firewall or VPN on the shop computer can't block it any more. On Windows, *Look at invoices from a phone's browser* (a PIN on the shop Wi-Fi) is still there.
+
+**Fixes and polish**
+- Opening two pages quickly could show the older page. Pages now always show the one you opened last.
+- The app icon was missing on the welcome screen of the Android app.
+- Backup reminders and wording now reflect online sync.
+
 ## 1.10.4
 
 **Fixes for phones that can't connect to the shop computer.**

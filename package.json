@@ -1,7 +1,7 @@
 {
   "name": "shop-invoice-manager",
   "productName": "Shop Invoice Manager",
-  "version": "1.10.4",
+  "version": "1.11.0",
   "description": "Invoices, repair orders, inspections and service reminders for an independent auto repair shop. Runs on your own computer, works on your phone, syncs over shop Wi-Fi.",
   "main": "main.js",
   "author": "Shop Invoice Manager",
@@ -34,6 +34,7 @@
       "server/**",
       "public/**",
       "package.json",
+      "cloud-config.json",
       "build/icon.png",
       "dist-mobile/Shop-Invoice-Manager-Phone.html",
       "!node_modules/sql.js/dist/!(sql-wasm.js|sql-wasm.wasm)"

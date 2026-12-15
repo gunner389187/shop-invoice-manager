@@ -27,6 +27,8 @@ function toast(msg) {
 }
 
 // On the phone the app core runs inside the page (window.SIM_LOCAL); on Windows it's a local web server.
+// In the phone builds the page is a single file, so the icon comes from the page's own <link rel=icon>.
+const APP_ICON = (document.querySelector('link[rel~="icon"]') || {}).href || 'icon.png';
 const PHONE = () => !!window.SIM_LOCAL || ME.platform === 'phone';
 // The Android app: everything stays on the phone (no syncing, no test mode).
 const STANDALONE = () => window.APP_EDITION === 'android' || !!ME.standalone;
@@ -152,7 +154,14 @@ const routes = [
   [/^#\/welcome$/, renderWelcome, '']
 ];
 let lastHash = location.hash;
+// Pages load one at a time, and only the newest request is drawn: a slow page can't cover a newer one.
+let routeBusy = Promise.resolve(), routeGen = 0;
 async function router() {
+  const gen = ++routeGen, prev = routeBusy;
+  let done; routeBusy = new Promise(r => { done = r; });
+  try { await prev; if (gen === routeGen) await routeOnce(); } finally { done(); }
+}
+async function routeOnce() {
   if (dirty && !confirm('You have unsaved changes on this repair order. Leave without saving?')) {
     history.replaceState(null, '', lastHash); return;
   }
@@ -174,12 +183,12 @@ async function router() {
 window.addEventListener('hashchange', router);
 // When the phone app goes to the background: save an open order's edits, then write everything to storage.
 let openOrderSave = null;
-// When the phone app comes back to the screen: catch up with the shop computer straight away.
+// When the phone app comes back to the screen: catch up with the online account straight away.
 window.__appResume = async () => {
   try {
-    if (!window.SIM_LOCAL || ME.sync?.role !== 'client') return;
-    const r = await api('/sync/now', { method: 'POST' });
-    if (r && r.received && (r.received.applied || r.received.deleted || r.received.renumbered) && !dirty && !/\/invoice\/\d+$/.test(location.hash)) router();
+    if (!ME.cloud?.signedIn) return;
+    const r = await api('/cloud/sync', { method: 'POST' });
+    if (r && (r.applied || r.deleted || r.renumbered || r.shop) && !dirty && !/\/invoice\/\d+$/.test(location.hash)) { await loadSettings(); router(); }
   } catch {}
 };
 window.__appPause = async () => { try { if (dirty && openOrderSave) await openOrderSave(); } catch {} try { window.__flushNow?.(); } catch {} };
@@ -198,7 +207,7 @@ async function renderDashboard() {
   </div>
   <div id="searchResults"></div>
   ${gettingStarted(s)}
-  ${STANDALONE() && s.counts.invoices >= 5 && backupDue() && ME.sync?.role !== 'client' ? `<a class="card pad backup-nudge" href="#/settings/backups"><strong>Time for a backup</strong><span>Your records are only on this phone. Send a copy to your email or Google Drive, or connect to the shop computer so it keeps a copy.</span><b aria-hidden="true">›</b></a>` : ''}
+  ${STANDALONE() && s.counts.invoices >= 5 && backupDue() && !ME.cloud?.signedIn ? `<a class="card pad backup-nudge" href="#/settings/backups"><strong>Time for a backup</strong><span>Your records are only on this phone. Send a copy to your email or Google Drive, or turn on online sync so your shop account keeps a copy.</span><b aria-hidden="true">›</b></a>` : ''}
   <div class="grid" style="margin-bottom:20px">
     <a class="card pad stat list-item" href="#/orders"><div class="small muted">Open repair orders</div><div class="n">${s.open}</div><div class="s">${s.awaiting_approval} estimates · ${s.in_progress} in progress</div></a>
     <a class="card pad stat list-item" href="#/invoices?pay=unpaid"><div class="small muted">Unpaid balances</div><div class="n" style="color:${s.unpaid_total > 0 ? 'var(--bad)' : 'inherit'}">${money(s.unpaid_total)}</div><div class="s">${s.unpaid_count} invoice${s.unpaid_count === 1 ? '' : 's'}</div></a>
@@ -1112,6 +1121,7 @@ async function renderVehicle(id) {
 /* ---------------- settings ---------------- */
 /* ---------------- settings: a simple menu, one plain page per topic ---------------- */
 const ICONS = {
+  cloud: '<path d="M7 18h10a4 4 0 0 0 .6-7.96A6 6 0 0 0 6.1 9.2 4.5 4.5 0 0 0 7 18z"/>',
   shop: '<path d="M3 10l1.5-5h15L21 10M4 10v10h16V10M3 10h18M9 20v-6h6v6"/>',
   look: '<path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h6M9 16h6"/>',
   tag: '<path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="8.5" r="1.5"/>',
@@ -1156,8 +1166,9 @@ async function renderSettings(page) {
   if (!ME.local) return renderRemoteMore();
   const [s, sy] = await Promise.all([api('/settings'), api('/sync/status')]);
   const client = sy.role === 'client';
-  const pages = { services: setServices, shop: setShop, look: setLook, prices: setPrices, messages: setMessages, reminders: setReminders, inspection: setInspection, devices: setDevices, backups: setBackups, screen: setScreen, test: setTest };
+  const pages = { account: setAccount, services: setServices, shop: setShop, look: setLook, prices: setPrices, messages: setMessages, reminders: setReminders, inspection: setInspection, devices: setDevices, backups: setBackups, screen: setScreen, test: setTest };
   if (STANDALONE()) delete pages.test;
+  if (PHONE()) delete pages.devices;
   if (!page || !pages[page]) return setHome(s, sy);
   await pages[page](s, sy);
   if (client && SHOP_PAGES.includes(page)) {
@@ -1186,8 +1197,10 @@ async function setHome(s, sy) {
   const row = (id, icon, title, sub, flag = '') => `<a class="set-row" href="#/settings/${id}">${ico(icon)}<span><strong>${title}</strong><span>${sub}</span></span>${flag}<b aria-hidden="true">›</b></a>`;
   const todo = t => `<em class="set-flag">${t}</em>`;
   const msgSub = PHONE() ? 'Wording for invoice and reminder messages' : email || sms ? [email ? 'Email is set up' : 'Email not set up', sms ? 'texting is set up' : 'texting not set up'].join(' · ') : 'Send invoices and reminders by email or text';
-  const devSub = PHONE() ? (sy.role === 'client' ? 'Syncing with ' + esc(sy.hub_name || 'the shop computer') : 'Connect this phone to the shop computer')
-    : sy.role === 'client' ? 'Syncing with ' + esc(sy.hub_name || 'the main computer') : [s.remote_enabled ? 'Phone access is on' : 'Phone access is off', sy.devices.length ? sy.devices.length + ' synced device' + (sy.devices.length === 1 ? '' : 's') : ''].filter(Boolean).join(' · ');
+  const cl = ME.cloud || {};
+  const acctSub = ME.testMode ? 'Off while test mode is on' : cl.signedIn ? `Signed in as ${esc(cl.login)} · ${cl.last_error ? 'not synced right now' : 'synced ' + ago(cl.last_ok)}` : 'Sign in so every computer and phone has every invoice';
+  const acctFlag = ME.testMode ? '' : cl.signedIn ? (cl.last_error && cl.state !== 'offline' ? todo('Check') : '') : todo('Set up');
+  const devSub = s.remote_enabled ? 'On · phones on the shop Wi-Fi can look at invoices' : 'Off';
   view.innerHTML = `<div class="set-page">
     <h1>Settings</h1>
     <p class="set-intro">Pick what you want to change. Everything saves on its own page.</p>
@@ -1203,9 +1216,12 @@ async function setHome(s, sy) {
       ${row('reminders', 'bell', 'Service reminder rules', `${lines} service${lines === 1 ? '' : 's'} · remind ${Number(s.reminder_lead_days) || 0} days ahead`)}
       ${row('inspection', 'check', 'Inspection checklist', `${checks} thing${checks === 1 ? '' : 's'} to check`)}
     </div></div>
+    <div class="set-group"><h2>Account</h2><div class="set-list card">
+      ${row('account', 'cloud', 'Account &amp; online sync', acctSub, acctFlag)}
+    </div></div>
     <div class="set-group"><h2>This ${PHONE() ? 'phone' : 'computer'}</h2><div class="set-list card">
-      ${row('devices', 'phone', PHONE() ? 'Sync with the shop computer' : 'Phones &amp; other computers', devSub)}
-      ${row('backups', 'save', 'Backups', PHONE() ? (sy.role === 'client' ? 'The shop computer keeps a full copy · you can also save one' : 'Save a copy of everything on this phone') : 'A copy is saved automatically every day', PHONE() && sy.role !== 'client' && backupDue() ? todo('Back up') : '')}
+      ${PHONE() ? '' : row('devices', 'phone', 'Look at invoices from a phone’s browser', devSub)}
+      ${row('backups', 'save', 'Backups', cl.signedIn ? 'Your online account keeps a copy too · you can also save one' : PHONE() ? 'Save a copy of everything on this phone' : 'A copy is saved automatically every day', PHONE() && !cl.signedIn && backupDue() ? todo('Back up') : '')}
       ${row('screen', 'moon', 'Light or dark screen', theme)}
       ${STANDALONE() ? '' : row('test', 'flask', 'Test mode', ME.testMode ? 'On now — you’re using practice data' : 'Practice with made-up customers and invoices', ME.testMode ? todo('On') : '')}
     </div></div></div>`;
@@ -1534,13 +1550,10 @@ async function setInspection(s) {
 
 /* ----- Phones & other computers ----- */
 async function setDevices(s, sy) {
-  if (PHONE()) { view.innerHTML = setPage('Sync with the shop computer', '', syncCard(sy)); wireSyncCard(sy); return; }
   const net = await api('/network');
-  PAIR_ALT = net.urls.filter(u => !u.tailscale && !u.virtual).slice(1).map(u => u.url.replace(/^https?:\/\//, ''));
-  PAIR_ADDR = ((net.urls.find(u => !u.tailscale && !u.virtual) || net.urls.find(u => !u.tailscale) || net.urls[0] || {}).url || '').replace(/^https?:\/\//, '');
-  view.innerHTML = setPage('Phones &amp; other computers', 'There are two ways to use the app on other devices. Most shops only need the first.', `
+  view.innerHTML = setPage('Look at invoices from a phone’s browser', 'For a quick look from any phone or tablet at the shop, without installing anything. To keep a full copy on the Android app or another computer, use <a href="#/settings/account">Account &amp; online sync</a> instead.', `
     <section class="card pad stack" style="gap:12px">
-      <div class="li-top"><h2 class="set-h">1. Look at invoices from a phone or tablet</h2>${s.remote_enabled ? '<span class="pill completed">On</span>' : '<span class="pill estimate">Off</span>'}</div>
+      <div class="li-top"><h2 class="set-h">Phone browser access</h2>${s.remote_enabled ? '<span class="pill completed">On</span>' : '<span class="pill estimate">Off</span>'}</div>
       <div class="hint">Set a PIN, then open the address below in the web browser on any phone or tablet connected to the shop Wi-Fi. It shows what’s on this computer — nothing is stored on the phone.</div>
       <div class="row" style="align-items:flex-end;gap:10px">
         <div class="field" style="flex:1 1 200px"><label for="pin">${s.remote_enabled ? 'New PIN' : 'Choose a PIN (4 to 12 numbers)'}</label><input class="input" id="pin" type="password" inputmode="numeric" autocomplete="new-password"></div>
@@ -1551,18 +1564,11 @@ async function setDevices(s, sy) {
       ${s.remote_enabled ? `<div><div class="label" style="margin-bottom:6px">Type this into the phone’s browser</div>${net.urls.filter(u => !u.tailscale && !u.virtual).map(u => `<div class="addr">${esc(u.url)}</div>`).join('') || '<div class="muted small">This computer isn’t connected to a network.</div>'}</div>` : ''}
       <details class="more"><summary>Using it away from the shop</summary><div class="hint" style="margin-top:8px">Install the free Tailscale app on this computer and your phone and sign in to the same account on both. Then use this address instead: ${net.urls.filter(u => u.tailscale).map(u => `<span class="addr">${esc(u.url)}</span>`).join(' ') || '(it appears here once Tailscale is running)'}.</div></details>
     </section>
-    <section class="card pad stack" style="gap:6px">
-      <h2 class="set-h">2. Keep a full copy on the Android app or another computer</h2>
-      <div class="hint">The Android app (or a second computer at the front desk) keeps its own complete copy — every invoice, customer and photo — so it can be searched anywhere, even with no internet, and each one is a backup of the other. Changes swap automatically whenever they’re on the same Wi-Fi. Tap <strong>Pair a new device</strong> below to connect one.</div>
-      ${PAIR_ADDR ? `<div class="hint">Phone page: on a phone connected to the shop Wi-Fi, open <span class="addr">http://${esc(PAIR_ADDR)}/phone</span></div>` : ''}
-    </section>
     <section class="card pad stack" id="netCheck" style="gap:10px" hidden></section>
-    ${syncCard(sy).replace('Sync between devices', 'Synced devices')}
     <div class="hint">If Windows asks whether to let Shop Invoice Manager through the firewall, choose <strong>Private networks</strong>.</div>`);
   $('#setPin').onclick = async () => { try { await api('/settings/pin', { method: 'POST', body: { pin: $('#pin').value } }); await loadSettings(); toast('Phone access is on'); router(); } catch (e) { toast(e.message); } };
   $('#offPin')?.addEventListener('click', async () => { if (!confirm('Turn off phone access? Phones that are signed in will be signed out.')) return; await api('/settings/pin', { method: 'POST', body: { pin: '' } }); await loadSettings(); toast('Phone access is off'); router(); });
   $('#remoteEdit').onchange = async e => { await saveSettings({ remote_edit: e.target.checked ? '1' : '0' }); };
-  wireSyncCard(sy);
   drawNetCheck();
 }
 
@@ -1576,7 +1582,7 @@ async function drawNetCheck() {
   const fw = n.firewall;
   const ok = !pub.length && fw === 'allowed';
   box.hidden = false;
-  box.innerHTML = `<div class="li-top"><h2 class="set-h">Can phones reach this computer?</h2>${ok ? '<span class="pill completed">Ready</span>' : '<span class="pill estimate">Needs a fix</span>'}</div>
+  box.innerHTML = `<div class="li-top"><h2 class="set-h">Can phones on the Wi-Fi reach this computer?</h2>${ok ? '<span class="pill completed">Ready</span>' : '<span class="pill estimate">Needs a fix</span>'}</div>
     <div class="stack" style="gap:8px">
       ${nets.length ? nets.map(x => `<div class="li-top"><span><strong>${esc(x.name)}</strong> <span class="small muted">(${esc(x.adapter || '')})</span></span>${x.category === 'Public'
         ? '<span class="pill estimate">Public — phones blocked</span>' : `<span class="pill completed">${esc(x.category)}</span>`}</div>`).join('') : '<div class="small muted">Not connected to a network.</div>'}
@@ -1585,7 +1591,7 @@ async function drawNetCheck() {
       <div class="li-top"><span><strong>Windows Firewall</strong></span>${fw === 'allowed' ? '<span class="pill completed">Allowed</span>' : fw === 'blocked' ? '<span class="pill estimate">Blocked</span>' : '<span class="pill estimate">Not set up</span>'}</div>
       ${fw !== 'allowed' ? `<div class="hint">${fw === 'blocked' ? 'Windows Firewall is blocking Shop Invoice Manager, so phones can’t connect.' : 'Windows Firewall may stop phones connecting.'} This button fixes it — Windows will ask “Do you want to allow this app to make changes?”; choose <strong>Yes</strong>.</div>
         <div><button class="btn primary" id="fixFw">Let phones through Windows Firewall</button></div>` : ''}
-      <div class="hint">Also: turn off any VPN on this computer (like Surfshark or NordVPN) while syncing, and keep the phone on the same Wi-Fi.</div>
+      <div class="hint">Also: turn off any VPN on this computer (like Surfshark or NordVPN), and keep the phone on the same Wi-Fi.</div>
     </div>`;
   $('#openNet', box)?.addEventListener('click', () => api('/windows/open', { method: 'POST', body: { what: 'network' } }));
   $('#fixFw', box)?.addEventListener('click', async e => {
@@ -1604,12 +1610,12 @@ async function setBackups() {
     const lastTxt = last ? (days <= 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`) : 'never';
     const autos = (await window.SIM_LOCAL.listAutoBackups?.()) || [];
     const fname = `Shop Invoices backup ${todayStr()}.db`;
-    const synced = (await api('/sync/status').catch(() => ({}))).role === 'client';
+    const synced = !!ME.cloud?.signedIn;
     view.innerHTML = setPage('Backups', synced
-      ? 'This phone syncs with the shop computer, so each one has a full copy of everything — if one is lost or broken, the other still has it all. You can also save a backup file here.'
+      ? 'This phone is signed in to your shop account, so your online account and every other signed-in device have a full copy of everything — if the phone is lost or broken, nothing is lost. You can also save a backup file here.'
       : STANDALONE()
-      ? 'Everything is stored only on this phone. If the phone is lost, broken or reset, or the app is removed, your records go with it. Every week or so, send a backup somewhere safe — like your email or Google Drive — or connect to the shop computer so it keeps a full copy.'
-      : 'Everything is stored on this phone. If you clear your browser’s data it’s gone, so save a backup now and then — or connect to the shop computer.', `
+      ? 'Everything is stored only on this phone. If the phone is lost, broken or reset, or the app is removed, your records go with it. Every week or so, send a backup somewhere safe — like your email or Google Drive — or turn on online sync (Settings → Account &amp; online sync) so your account keeps a full copy.'
+      : 'Everything is stored on this phone. If you clear your browser’s data it’s gone, so save a backup now and then — or turn on online sync.', `
       <section class="card pad stack" style="gap:12px">
         <div class="li-top"><div><div class="label">Last backup you made</div><div style="font-size:20px;font-weight:700;margin-top:4px">${esc(lastTxt[0].toUpperCase() + lastTxt.slice(1))}</div></div>
           ${synced ? '<span class="pill completed">Synced</span>' : days == null || days > 14 ? '<span class="pill estimate">Time for a backup</span>' : '<span class="pill completed">Up to date</span>'}</div>
@@ -1724,7 +1730,9 @@ async function renderWelcome() {
   $('#sidebar').style.display = 'none'; $('#tabs').style.display = 'none';
   view.innerHTML = `
   <form class="card pad stack" id="wf" style="max-width:640px;margin:4vh auto;gap:14px">
-    <div style="display:flex;gap:12px;align-items:center"><img src="icon.png" alt="" width="48" height="48" style="border-radius:12px"><div><h1 style="font-size:24px">Welcome to Shop Invoice Manager</h1><div class="small muted">A few details and you’re ready to write your first repair order. You can change any of this later in Settings.</div></div></div>
+    <div style="display:flex;gap:12px;align-items:center"><img src="${APP_ICON}" alt="" width="48" height="48" style="border-radius:12px"><div><h1 style="font-size:24px">Welcome to Shop Invoice Manager</h1><div class="small muted">A few details and you’re ready to write your first repair order. You can change any of this later in Settings.</div></div></div>
+    ${ME.testMode ? '' : `<div class="welcome-acct"><div><strong>Already use Shop Invoice Manager on another computer or phone?</strong><span class="small muted">Sign in to your shop account and everything comes over automatically.</span></div><button type="button" class="btn" id="w_signin">Sign in instead</button></div>
+    <div class="label" style="margin-top:2px">New shop? Fill these in:</div>`}
     <div class="field"><label for="w_name">Shop name</label><input class="input" id="w_name" name="shop_name" required value="${esc(s.shop_name === 'My Auto Repair' ? '' : s.shop_name)}" placeholder="e.g. Main Street Auto"></div>
     <div class="grid2" style="gap:12px">
       <div class="field"><label for="w_phone">Shop phone</label><input class="input" id="w_phone" name="shop_phone" type="tel" value="${esc(s.shop_phone)}"></div>
@@ -1756,6 +1764,7 @@ async function renderWelcome() {
   if (s.country === 'CA') { $('#w_taxF').hidden = true; applyProv(); }
   const finish = async body => { await api('/settings', { method: 'PUT', body: { ...body, setup_done: '1' } }); await loadSettings(); $('#sidebar').style.display = ''; $('#tabs').style.display = ''; location.hash = '#/'; };
   $('#w_skip').onclick = () => finish({});
+  $('#w_signin')?.addEventListener('click', () => { $('#sidebar').style.display = ''; $('#tabs').style.display = ''; location.hash = '#/settings/account'; });
   $('#wf').onsubmit = e => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); finish({ ...b, ...extra, tax_rate: extra.tax_rate ?? b.tax_rate }); };
 }
 
@@ -1767,8 +1776,8 @@ function gettingStarted(s) {
     [s.counts.customers > 0, 'Add your first customer', '#/customers'],
     [s.counts.invoices > 0, 'Write your first repair order', null],
     ...(STANDALONE() ? [[flatServices().length > 0, 'Save your flat-rate services (optional)', '#/settings/services']] : []),
+    ...(ME.testMode ? [] : [[!!ME.cloud?.signedIn, 'Turn on online sync so all your devices match', '#/settings/account']]),
     ...(PHONE() ? [] : [
-      [SETTINGS.remote_enabled, 'Let your phone see invoices (set a PIN)', '#/settings/devices'],
       [!!SETTINGS.smtp_host, 'Set up email so you can send invoices', '#/settings/messages']])
   ];
   if (steps.every(x => x[0]) || s.counts.invoices >= 25) return '';
@@ -1835,108 +1844,141 @@ function showTestBanner() {
   document.documentElement.classList.add('is-test');
 }
 
-/* ---------------- device sync ---------------- */
+/* ---------------- account & online sync ---------------- */
+const FIRESTORE_RULES = `rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /shops/{uid}/{document=**} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+  }
+}`;
+const CLOUD_STATE = {
+  idle: ['paid', 'Up to date'], syncing: ['approved', 'Syncing…'], offline: ['estimate', 'Offline'], error: ['unpaid', 'Needs attention']
+};
+function cloudSetupHtml(c) {
+  return `<section class="card pad stack" style="gap:12px">
+      <h2 class="set-h">${c.configured ? 'Firebase project' : 'Step 1 — Connect your free Firebase project'}</h2>
+      ${c.configured ? `<div class="hint">Connected to <strong>${esc(c.projectId)}</strong>${c.builtIn ? ' (built into this app)' : ''}.</div>` : `<div class="hint">Your invoices are stored in your own Google Firebase project, so only you can see them. This is a one-time setup on the first device and takes about 10 minutes. The free plan is plenty for one shop.</div>`}
+      <details class="more" ${c.configured ? '' : 'open'}><summary>${c.configured ? 'Use a different Firebase project' : 'How to set up Firebase'}</summary>
+        <ol class="setup-steps small">
+          <li>On a computer, go to <strong>console.firebase.google.com</strong> and sign in with a Google account. Click <strong>Create a project</strong>, name it (for example “AD Auto Care”) and finish. Google Analytics isn’t needed.</li>
+          <li>In the menu on the left open <strong>Security → Authentication</strong> and click <strong>Get started</strong>. Under <strong>Sign-in method</strong>, pick <strong>Email/Password</strong>, switch on the first option and click <strong>Save</strong>.</li>
+          <li>Open <strong>Databases &amp; Storage → Firestore</strong> and click <strong>Create database</strong>. Pick a location close to you (for Alberta, a <em>northamerica</em> one), then <strong>Start in production mode</strong>.</li>
+          <li>In Firestore, open the <strong>Rules</strong> tab, replace everything with the rules below and click <strong>Publish</strong>. They make sure each shop account can only see its own invoices.
+            <pre class="addr" id="rulesTxt" style="white-space:pre;overflow:auto;margin-top:6px;font-size:12px">${esc(FIRESTORE_RULES)}</pre>
+            <button class="btn sm" type="button" id="copyRules">Copy the rules</button></li>
+          <li>Click the gear icon → <strong>Project settings</strong>. Copy the <strong>Project ID</strong> and the <strong>Web API key</strong> into the boxes below. (If it says there’s no Web API key yet, click the <strong>&lt;/&gt;</strong> button on that page to add a web app with any name, then look again.)</li>
+        </ol>
+        <form class="stack" id="cfgF" style="gap:12px;margin-top:12px">
+          <div class="grid2" style="gap:12px">
+            <div class="field"><label for="c_key">Web API key</label><input class="input" id="c_key" name="apiKey" autocomplete="off" spellcheck="false" placeholder="AIza…"></div>
+            <div class="field"><label for="c_proj">Project ID</label><input class="input" id="c_proj" name="projectId" autocomplete="off" spellcheck="false" placeholder="ad-auto-care" value="${esc(c.builtIn ? '' : c.projectId || '')}"></div>
+          </div>
+          <div><button class="btn primary">Connect</button></div>
+          <div class="hint">On your other computers and phones, enter the same two values, then just sign in.</div>
+        </form>
+      </details>
+    </section>`;
+}
+async function setAccount() {
+  const c = await api('/cloud/status');
+  if (c.testMode) {
+    view.innerHTML = setPage('Account &amp; online sync', '', `<div class="banner">Online sync is off while test mode is on, so practice data never reaches your real account. Turn test mode off to sign in.</div>`);
+    return;
+  }
+  const signedIn = c.signedIn;
+  const pill = CLOUD_STATE[c.state] || CLOUD_STATE.idle;
+  view.innerHTML = setPage('Account &amp; online sync', signedIn
+    ? 'Every computer and phone signed in to this account keeps a complete copy of your invoices, customers and photos. Changes are shared over the internet within a few seconds, and each device still works with no internet.'
+    : 'Create one account for your shop, then sign in on each computer and phone. They all keep a complete copy and stay in step over the internet, so each one is also a backup of the others.', `
+    ${signedIn ? `<section class="card pad stack" style="gap:12px">
+      <div class="li-top"><h2 class="set-h">Signed in as ${esc(c.login)}</h2><span class="pill ${pill[0]}" id="cState">${pill[1]}</span></div>
+      <div class="small" style="display:grid;grid-template-columns:auto 1fr;gap:6px 16px">
+        <span class="muted">Last synced</span><span>${esc(ago(c.last_ok))}</span>
+        <span class="muted">Waiting to send</span><span>${c.pending ? `${c.pending} change${c.pending === 1 ? '' : 's'}` : 'Nothing — all sent'}</span>
+      </div>
+      ${c.last_error ? `<div class="banner">${esc(c.last_error)}</div>` : ''}
+      <div class="row" style="gap:10px"><button class="btn primary" id="cSync">Sync now</button><button class="btn" id="cOut">Sign out</button></div>
+    </section>` : c.configured ? `<section class="card pad stack" style="gap:14px">
+      <div class="seg" role="tablist" id="cTabs"><button type="button" class="on" data-tab="in">Sign in</button><button type="button" data-tab="new">Create the shop account</button></div>
+      <form class="stack" id="authF" style="gap:12px" autocomplete="on">
+        <div class="hint" id="authHint">Use the username or email you made on your first device.</div>
+        <div class="field"><label for="c_login">Username or email</label><input class="input" id="c_login" name="login" autocomplete="username" autocapitalize="none" spellcheck="false" required></div>
+        <div class="field"><label for="c_pw">Password</label><input class="input" id="c_pw" name="password" type="password" autocomplete="current-password" required minlength="8"></div>
+        <div class="field" id="c_pw2F" hidden><label for="c_pw2">Type the password again</label><input class="input" id="c_pw2" type="password" autocomplete="new-password"></div>
+        <label class="check small"><input type="checkbox" id="c_show"> Show password</label>
+        <div id="authErr" class="small" style="color:var(--bad)" role="alert"></div>
+        <div class="row" style="gap:10px;align-items:center"><button class="btn primary" id="authGo">Sign in</button><button type="button" class="btn sm" id="cForgot">Forgot password?</button></div>
+      </form>
+    </section>` : ''}
+    ${cloudSetupHtml(c)}
+    <div class="hint">Your password is never stored on this device; it stays signed in with a secure token until you sign out. Signing out keeps everything on this device.</div>`);
+
+  $('#copyRules')?.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(FIRESTORE_RULES); toast('Rules copied'); }
+    catch { const r = document.createRange(); r.selectNodeContents($('#rulesTxt')); getSelection().removeAllRanges(); getSelection().addRange(r); toast('Rules selected — copy them'); }
+  });
+  $('#cfgF')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    try { await api('/cloud/configure', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) }); toast('Firebase project connected'); router(); }
+    catch (err) { toast(err.message); }
+  });
+  let mode = 'in';
+  const setMode = m => {
+    mode = m;
+    $$('#cTabs [data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === m));
+    $('#c_pw2F').hidden = m !== 'new';
+    $('#c_pw').autocomplete = m === 'new' ? 'new-password' : 'current-password';
+    $('#authGo').textContent = m === 'new' ? 'Create account' : 'Sign in';
+    $('#cForgot').hidden = m === 'new';
+    $('#authHint').innerHTML = m === 'new'
+      ? 'Do this once, on the device that has your invoices. Use an email if you can — then you can reset the password if you forget it. Passwords need at least 8 characters.'
+      : 'Use the username or email you made on your first device.';
+    $('#authErr').textContent = '';
+  };
+  $$('#cTabs [data-tab]').forEach(b => b.addEventListener('click', () => setMode(b.dataset.tab)));
+  $('#c_show')?.addEventListener('change', e => { $('#c_pw').type = $('#c_pw2').type = e.target.checked ? 'text' : 'password'; });
+  $('#authF')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const login = $('#c_login').value.trim(), password = $('#c_pw').value;
+    if (mode === 'new' && password !== $('#c_pw2').value) { $('#authErr').textContent = 'The two passwords don’t match.'; return; }
+    const btn = $('#authGo'); btn.disabled = true; btn.textContent = mode === 'new' ? 'Creating and uploading…' : 'Signing in and downloading…';
+    try {
+      const r = await api(mode === 'new' ? '/cloud/signup' : '/cloud/signin', { method: 'POST', body: { login, password } });
+      toast(r.sync?.ok === false ? `Signed in. ${r.sync.error}` : mode === 'new' ? 'Account created — your invoices are online' : 'Signed in — everything is up to date');
+      ME = await api('/me'); await loadSettings(); router();
+    } catch (err) { btn.disabled = false; setMode(mode); $('#authErr').textContent = err.message; }
+  });
+  $('#cForgot')?.addEventListener('click', async () => {
+    const login = $('#c_login').value.trim();
+    if (!login) { $('#authErr').textContent = 'Type your email first, then tap “Forgot password?”.'; return; }
+    try { const r = await api('/cloud/reset', { method: 'POST', body: { login } }); toast(r.message); $('#authErr').textContent = ''; }
+    catch (err) { $('#authErr').textContent = err.message; }
+  });
+  $('#cSync')?.addEventListener('click', async e => {
+    e.target.disabled = true; e.target.textContent = 'Syncing…'; $('#cState').className = 'pill approved'; $('#cState').textContent = 'Syncing…';
+    const r = await api('/cloud/sync', { method: 'POST' });
+    toast(r.ok ? 'Everything is up to date' : r.error); ME = await api('/me'); await loadSettings(); router();
+  });
+  $('#cOut')?.addEventListener('click', async () => {
+    if (!confirm('Sign out of the shop account on this device? Everything stays on this device, but it stops getting changes from your other devices until you sign in again.')) return;
+    await api('/cloud/signout', { method: 'POST' }); ME = await api('/me'); await loadSettings(); toast('Signed out'); router();
+  });
+}
+
 function ago(iso) {
   if (!iso) return 'never';
   const s = Math.round((Date.now() - new Date(iso)) / 1000);
   if (s < 45) return 'just now'; if (s < 3600) return Math.round(s / 60) + ' min ago';
   if (s < 86400) return Math.round(s / 3600) + ' hr ago'; return new Date(iso).toLocaleString();
 }
-function syncCard(sy) {
-  if (ME.testMode) return `<section class="card pad" id="syncCard"><h2 style="font-size:16px">Sync</h2><div class="small muted" style="margin-top:6px">Sync is turned off in test mode, so practice data never reaches your real computers or phones.</div></section>`;
-  if (sy.role === 'client') {
-    return `<section class="card pad stack" style="gap:12px" id="syncCard">
-      <h2 style="font-size:16px">${PHONE() ? 'Synced with the shop computer' : 'Sync between devices'}</h2>
-      <div>This ${PHONE() ? 'phone' : 'computer'} syncs with <strong>${esc(sy.hub_name || sy.hub_url)}</strong> <span class="muted small">(${esc(sy.hub_url)})</span>.</div>
-      <div class="small">Last synced: <strong>${esc(ago(sy.last_ok))}</strong>${sy.last_error ? `<div style="color:var(--bad);margin-top:4px">${esc(sy.last_error)}</div>` : ''}</div>
-      <div class="small muted">${PHONE() ? 'This phone and the shop computer each keep a complete copy of every customer, vehicle, invoice and photo — so either one is a backup of the other. It syncs when you open the app and every minute while it’s open and on the shop Wi-Fi. Away from the shop, keep working as normal; everything catches up next time.' : 'It syncs automatically every minute while both computers are on the same network (or connected through Tailscale). You can keep working offline; changes catch up next time.'}</div>
-      <div class="row" style="gap:8px"><button class="btn dark" id="syncNow">Sync now</button><button class="btn danger" id="syncOff">Stop syncing</button></div>
-    </section>`;
-  }
-  if (PHONE()) {
-    return `<section class="card pad stack" style="gap:12px" id="syncCard">
-      <h2 style="font-size:16px">Sync with the shop computer</h2>
-      <div class="small muted">This phone keeps its own copy and works offline. Connect it to the main shop computer to share customers and invoices both ways. On the shop computer, go to Settings → Phones &amp; other computers → Pair a new device to get a code.</div>
-      <div class="grid2" style="gap:10px">
-        <div class="field"><label for="hubUrl">Shop computer address</label><input class="input" id="hubUrl" placeholder="e.g. 192.168.1.20:4100" inputmode="url"></div>
-        <div class="field"><label for="hubCode">Pairing code</label><input class="input" id="hubCode" inputmode="numeric" maxlength="6" placeholder="6 digits"></div>
-      </div>
-      <div><button class="btn primary" id="hubConnect">Connect and sync</button></div>
-    </section>`;
-  }
-  return `<section class="card pad stack" style="gap:12px" id="syncCard">
-    <h2 style="font-size:16px">Sync between devices</h2>
-    <div>This is the <strong>main shop computer</strong>. The Android app and any other computers keep their own complete copy and sync with it whenever they’re on the same Wi-Fi.</div>
-    <div class="row" style="gap:10px;align-items:center">
-      <button class="btn dark" id="pairBtn">Pair a new device</button>
-      <div id="pairCode">${sy.pairing ? pairCodeHtml(sy.pairing) : ''}</div>
-    </div>
-    <div>
-      <div class="label" style="margin-bottom:8px">Paired devices</div>
-      <div class="stack small" style="gap:6px">${sy.devices.map(d => `
-        <div class="li-top" style="border:1px solid var(--line);border-radius:8px;padding:8px 12px">
-          <span><strong>${esc(d.name)}</strong> <span class="muted">· last synced ${esc(d.last_seen ? ago(d.last_seen.replace(' ', 'T') + 'Z') : 'never')}</span></span>
-          <button class="btn sm danger" data-unpair="${d.id}">Remove</button></div>`).join('') || '<div class="muted">No devices paired yet.</div>'}</div>
-    </div>
-    <details>
-      <summary class="small" style="cursor:pointer;font-weight:600">Make this computer a synced device instead</summary>
-      <div class="stack" style="gap:10px;margin-top:12px">
-        <div class="small muted">Use this on a second PC or laptop. Anything already on this computer is merged into the main shop computer. Invoice numbers that clash are renumbered by the main computer.</div>
-        <div class="row" style="gap:8px;align-items:center"><button class="btn sm" id="findHubs">Find shop computers on this network</button><span id="hubList" class="small"></span></div>
-        <div class="grid2" style="gap:10px">
-          <div class="field"><label for="hubUrl">Main computer address</label><input class="input" id="hubUrl" placeholder="e.g. 192.168.1.20:4100"></div>
-          <div class="field"><label for="hubCode">Pairing code (from the main computer)</label><input class="input" id="hubCode" inputmode="numeric" maxlength="6" placeholder="6 digits"></div>
-        </div>
-        <div><button class="btn primary" id="hubConnect">Connect and sync</button></div>
-      </div>
-    </details>
-  </section>`;
-}
-let PAIR_ADDR = '', PAIR_ALT = [];
-function pairCodeHtml(p) {
-  const mins = Math.max(1, Math.round((p.expires - Date.now()) / 60000));
-  return `<div class="pair-box"><div><div class="label">Pairing code</div><div class="pair-code">${esc(p.code)}</div></div>
-    ${PAIR_ADDR ? `<div><div class="label">Shop computer address</div><div class="pair-code sm">${esc(PAIR_ADDR)}</div>${PAIR_ALT.length ? `<div class="small muted" style="margin-top:4px">If that one doesn’t connect, try ${PAIR_ALT.map(esc).join(' or ')}</div>` : ''}</div>` : '<div class="small muted">This computer isn’t connected to a network. Connect it to the shop Wi-Fi or a network cable first.</div>'}
-    <div class="small muted" style="flex-basis:100%">On the phone: <strong>Settings → Sync with the shop computer</strong>, type these in and tap <strong>Connect and sync</strong>. The code works once and expires in ${mins} min.</div></div>`;
-}
-function wireSyncCard(sy) {
-  $('#syncNow')?.addEventListener('click', async e => {
-    e.target.disabled = true; e.target.textContent = 'Syncing…';
-    const r = await api('/sync/now', { method: 'POST' });
-    toast(r.ok ? 'Synced' : r.error); ME = await api('/me'); await loadSettings(); router();
-  });
-  $('#syncOff')?.addEventListener('click', async () => {
-    if (!confirm('Stop syncing? This computer keeps its data but will no longer get updates from the main shop computer.')) return;
-    await api('/sync/disconnect', { method: 'POST' }); ME = await api('/me'); await loadSettings(); router();
-  });
-  $('#pairBtn')?.addEventListener('click', async () => { const p = await api('/sync/pairing-code', { method: 'POST' }); $('#pairCode').innerHTML = pairCodeHtml(p); });
-  $$('[data-unpair]').forEach(b => b.addEventListener('click', async () => {
-    if (!confirm('Remove this device? It will stop syncing until it is paired again.')) return;
-    await api('/sync/devices/' + b.dataset.unpair, { method: 'DELETE' }); router();
-  }));
-  $('#findHubs')?.addEventListener('click', async e => {
-    e.target.disabled = true; $('#hubList').textContent = 'Looking…';
-    const hubs = await api('/sync/discover'); e.target.disabled = false;
-    $('#hubList').innerHTML = hubs.length ? hubs.map((h, i) => `<button class="btn sm" data-hub="${i}" style="margin:2px">${esc(h.name)}</button>`).join('') : 'None found. On the main computer, the address is under Settings → Phones &amp; other computers.';
-    $$('[data-hub]').forEach(b => b.addEventListener('click', () => { $('#hubUrl').value = hubs[b.dataset.hub].url; $('#hubCode').focus(); }));
-  });
-  $('#hubConnect')?.addEventListener('click', async e => {
-    const url = $('#hubUrl').value.trim(), code = $('#hubCode').value.trim();
-    if (!url || !/^\d{6}$/.test(code)) return toast('Enter the address and the 6-digit code');
-    if (!confirm('Connect to the main shop computer? This computer’s records will be merged into it.')) return;
-    e.target.disabled = true; e.target.textContent = 'Connecting…';
-    try { const r = await api('/sync/connect', { method: 'POST', body: { url, code } }); toast(r.ok ? 'Connected and synced' : r.error); }
-    catch (err) { toast(err.message); }
-    ME = await api('/me'); await loadSettings(); router();
-  });
-}
-
 /* ---------------- sign-in for remote devices ---------------- */
 function renderLogin() {
   $('#sidebar').style.display = 'none'; $('#tabs').style.display = 'none';
   view.innerHTML = `
   <form class="login card pad" id="lf">
-    <img src="icon.png" alt="" width="56" height="56" style="border-radius:12px">
+    <img src="${APP_ICON}" alt="" width="56" height="56" style="border-radius:12px">
     <h1 style="font-size:22px">${esc(ME.shopName || 'Shop Invoice Manager')}</h1>
     ${ME.remoteEnabled ? `<div class="small muted">Enter the shop PIN to view invoices on this device.</div>
       <div class="field"><label for="lp">PIN</label><input class="input" id="lp" type="password" inputmode="numeric" autocomplete="current-password" required></div>
@@ -1956,9 +1998,9 @@ async function loadSettings() {
   $('#brandName').textContent = SETTINGS.shop_name || 'Shop';
   document.title = (SETTINGS.shop_name || 'Shop') + ' · Invoices';
   $('#serverCard').innerHTML = ME.local
-    ? (ME.sync?.role === 'client'
-      ? `<div><span class="dot" style="background:${ME.sync.last_error ? '#FBBF24' : '#4ADE80'}"></span><b>${ME.sync.last_error ? 'Sync waiting' : 'Synced'}</b></div><div>${ME.sync.last_error ? 'Main computer not reachable' : esc(ago(ME.sync.last_ok))}</div><div><a href="#/settings/devices" style="color:#FDBA74">Sync details</a></div>`
-      : `<div><span class="dot"></span><b>Main shop computer</b></div><div>${SETTINGS.remote_enabled ? 'Phones can look at invoices' : 'Phone access is off'}</div><div><a href="#/settings/devices" style="color:#FDBA74">Phones &amp; other computers</a></div>`)
+    ? (ME.cloud?.signedIn
+      ? `<div><span class="dot" style="background:${ME.cloud.last_error ? '#FBBF24' : '#4ADE80'}"></span><b>${ME.cloud.state === 'offline' ? 'Offline' : ME.cloud.last_error ? 'Sync needs attention' : 'Synced online'}</b></div><div>${ME.cloud.state === 'offline' ? 'Changes will send when back online' : ME.cloud.last_error ? 'Tap below for details' : esc(ago(ME.cloud.last_ok))}</div><div><a href="#/settings/account" style="color:#FDBA74">Account &amp; sync</a></div>`
+      : `<div><span class="dot" style="background:#9CA3AF"></span><b>On this ${PHONE() ? 'phone' : 'computer'} only</b></div><div>Online sync is off</div><div><a href="#/settings/account" style="color:#FDBA74">Turn on online sync</a></div>`)
     : `<div><span class="dot"></span><b>Connected to shop</b></div><div>${ME.canEdit ? 'Can edit' : 'View-only'}</div>`;
   if (!$('#sidebar .theme-switch')) $('#serverCard').insertAdjacentHTML('afterend', themePicker('theme-switch'));
   applyTheme();

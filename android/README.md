@@ -2,7 +2,7 @@
 
 This folder holds the Android version of Shop Invoice Manager, made for phones like the Samsung Galaxy S23 (Android 8 or newer).
 
-It keeps **its own complete copy** of everything on the phone, so it works anywhere, even with no internet. When it's on the same Wi-Fi as the shop computer, the two swap changes automatically, and each is a full backup of the other. It has no test mode. It runs the same app as the Windows version, inside a small Android shell that adds:
+It keeps **its own complete copy** of everything on the phone, so it works anywhere, even with no internet. Signed in to your shop account, it syncs online with the shop computer and any other device, from anywhere with signal, and each is a full backup of the others. It has no test mode. It runs the same app as the Windows version, inside a small Android shell that adds:
 
 - **Camera and gallery** for inspection photos and your logo
 - **Saving files** (backups, spreadsheets) to *Downloads › Shop Invoices*
@@ -13,18 +13,16 @@ It keeps **its own complete copy** of everything on the phone, so it works anywh
 - **The back button** closes pop-ups and goes back a screen
 - **Saving as you go**: changes are written to the phone's storage, including when you switch apps
 
-## Syncing with the shop computer
+## Online sync
 
-1. On the shop computer, go to **Settings → Phones & other computers → Pair a new device**. It shows a 6-digit code and the computer's address.
-2. On the phone, go to **Settings → Sync with the shop computer**, type in the address and code, and tap **Connect and sync**.
+1. Set up your free Firebase project once, as described in [CLOUD-SETUP.md](../CLOUD-SETUP.md). Then create the shop account on the shop computer (*Settings → Account & online sync*).
+2. On the phone, tap **Sign in instead** on the welcome screen. If the app is already set up, go to **Settings → Account & online sync**. Paste the Firebase Web API key and Project ID if asked, then sign in.
 
-After that, the phone and the computer each keep every invoice, customer, vehicle and photo. They catch up every minute while on the same Wi-Fi, and every time you open the app. Anything done while apart, like a job written up at a roadside call, goes across next time. If both create invoice number 1052 while apart, the computer renumbers one so nothing clashes.
-
-If Windows asks whether to let Shop Invoice Manager through the firewall, choose **Private networks**, or the phone can't reach it.
+Everything comes down to the phone. After that, changes go up a few seconds after you make them, and the phone catches up every minute and every time you open the app. Anything done with no signal, like a job written up at a roadside call, goes up when the signal comes back. If two devices both create invoice number 1052 while offline, one keeps it and the other gets the next free number, the same on every device.
 
 ## Keeping your records safe
 
-When the phone syncs with the shop computer, each one is a backup of the other. If the phone is lost, install the app on a new one and pair it again, and everything comes back. If you don't sync:
+When the phone is signed in to the shop account, your account and every other device hold a full copy. If the phone is lost, install the app on a new one and sign in, and everything comes back. If you don't use online sync:
 
 - Every week or so, go to **Settings › Backups › Send a backup…** and pick Gmail or Google Drive. One file holds everything, photos included.
 - To restore, or to move to a new phone, install the app and go to **Settings › Backups › Restore from a backup file**.

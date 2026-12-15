@@ -54,8 +54,14 @@ function createSync({ db, setting, setSetting, port, photosDir, log = console })
   const newer = (a, b) => a.mtime > b.mtime || (a.mtime === b.mtime && String(a.origin) >= String(b.origin));
 
   /* ---------- apply changes from another device ---------- */
-  function apply({ rows = [], tombs = [] }, { asHub }) {
-    const stats = { applied: 0, skipped: 0, deleted: 0, renumbered: 0 };
+  // cloud: no main computer settles invoice-number clashes, so every device follows one rule —
+  // the invoice with the smaller uid keeps the number; the other is renumbered by the device that made it.
+  // Rows whose parent hasn't arrived yet are returned in stats.orphans so the caller can retry them later.
+  function apply({ rows = [], tombs = [] }, { asHub, cloud = false }) {
+    const stats = { applied: 0, skipped: 0, deleted: 0, renumbered: 0, orphans: [] };
+    const me = deviceId();
+    const nextFree = () => Math.max(Number(setting('next_number')) || 0, (db.get('SELECT MAX(number) AS m FROM invoices').m || 0) + 1);
+    const cloudRenumber = [];
     const renumber = [];
     const sorted = rows.filter(r => SPEC[r.t] && r.uid)
       .sort((a, b) => ORDER.indexOf(a.t) - ORDER.indexOf(b.t) || (a.seq - b.seq));
@@ -77,12 +83,24 @@ function createSync({ db, setting, setSetting, port, photosDir, log = console })
             if (!pid && required) { orphan = true; break; }
             fkCols.push(fk); fkVals.push(pid || null);
           }
-          if (orphan) { stats.skipped++; continue; }
+          if (orphan) { stats.skipped++; if (cloud) stats.orphans.push(r); continue; }
 
           if (r.t === 'invoices') {
             const num = Number(r.d.number);
             const clash = db.get('SELECT id, number FROM invoices WHERE number = ? AND uid != ?', [num, r.uid]);
-            if (clash) {
+            if (clash && cloud) {
+              const loc = db.get('SELECT uid, origin FROM invoices WHERE id = ?', [clash.id]);
+              if (String(r.uid) < String(loc.uid)) {
+                // Incoming keeps the number. Move ours: for real if we made it (so the fix syncs), quietly if not.
+                const n = nextFree(); setSetting('next_number', n + 1);
+                db.run('UPDATE invoices SET number = ? WHERE id = ?', [n, clash.id]);
+                if (loc.origin === me) cloudRenumber.push({ uid: loc.uid });
+              } else {
+                // Ours keeps it; park the incoming one on a free number until the device that made it renumbers it.
+                const n = nextFree(); setSetting('next_number', n + 1);
+                vals[cols.indexOf('number')] = n;
+              }
+            } else if (clash) {
               if (asHub) {
                 // Keep the hub's numbering; give the incoming invoice the next free number.
                 const next = Math.max(Number(setting('next_number')) || 0, (db.get('SELECT MAX(number) AS m FROM invoices').m || 0) + 1);
@@ -127,6 +145,8 @@ function createSync({ db, setting, setSetting, port, photosDir, log = console })
       });
       // Outside "applying" so these get stamped as fresh hub changes and flow back to every device.
       for (const rn of renumber) { db.run('UPDATE invoices SET number = ? WHERE uid = ?', [rn.number, rn.uid]); stats.renumbered++; }
+      // Touch our own renumbered invoices outside "applying" so the new number is stamped as a fresh change and synced.
+      for (const rn of cloudRenumber) { db.run('UPDATE invoices SET number = number WHERE uid = ?', [rn.uid]); stats.renumbered++; }
       if (!asHub) {
         const max = db.get('SELECT MAX(number) AS m FROM invoices').m || 0;
         if ((Number(setting('next_number')) || 0) <= max) setSetting('next_number', max + 1);
@@ -364,4 +384,4 @@ function createSync({ db, setting, setSetting, port, photosDir, log = console })
 
 function httpErr(status, message) { const e = new Error(message); e.status = status; return e; }
 
-module.exports = { createSync };
+module.exports = { createSync, SPEC, ORDER, SHOP_KEYS };

@@ -30,6 +30,12 @@ async function build(edition, fileName) {
     inject: [], logLevel: 'warning', nodePaths: [path.join(root, 'node_modules')], absWorkingDir: root
   });
   const core = r.outputFiles[0].text;
+  // Optional: the shop's Firebase project built in (cloud-config.json or the CLOUD_API_KEY / CLOUD_PROJECT_ID
+  // environment variables at build time), so each device only needs a username and password.
+  let cloudDefaults = {};
+  try { cloudDefaults = JSON.parse(fs.readFileSync(path.join(root, 'cloud-config.json'), 'utf8')); } catch {}
+  if (process.env.CLOUD_API_KEY && process.env.CLOUD_PROJECT_ID) cloudDefaults = { apiKey: process.env.CLOUD_API_KEY, projectId: process.env.CLOUD_PROJECT_ID };
+  cloudDefaults = cloudDefaults.apiKey && cloudDefaults.projectId ? { apiKey: String(cloudDefaults.apiKey), projectId: String(cloudDefaults.projectId) } : {};
   const wasm = fs.readFileSync(require.resolve('sql.js/dist/sql-wasm.wasm')).toString('base64');
   const pub = p => fs.readFileSync(path.join(root, 'public', p), 'utf8');
   const icon = 'data:image/png;base64,' + fs.readFileSync(path.join(root, 'public', 'icon.png')).toString('base64');
@@ -42,7 +48,7 @@ async function build(edition, fileName) {
     .replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/, '')
     .replace('<link rel="stylesheet" href="styles.css">', () => `<style>${pub('styles.css')}</style>`)
     .replace(/href="icon.png"/g, `href="${icon}"`).replace(/src="icon.png"/g, `src="${icon}"`)
-    .replace('<script src="app.js"></script>', () => `<script>window.APP_EDITION=${JSON.stringify(edition)};</script>\n` + '<script>window.__SQL_WASM_B64="' + wasm + '";</script>\n<script>' + core.replace(/<\/script/gi, () => '<\\/script') + '</script>\n<script>' + pub('app.js').replace(/<\/script/gi, () => '<\\/script') + '</script>'); // function replacers: the code contains $ patterns
+    .replace('<script src="app.js"></script>', () => `<script>window.APP_EDITION=${JSON.stringify(edition)};window.__CLOUD_DEFAULTS=${JSON.stringify(cloudDefaults)};</script>\n` + '<script>window.__SQL_WASM_B64="' + wasm + '";</script>\n<script>' + core.replace(/<\/script/gi, () => '<\\/script') + '</script>\n<script>' + pub('app.js').replace(/<\/script/gi, () => '<\\/script') + '</script>'); // function replacers: the code contains $ patterns
   fs.mkdirSync(out, { recursive: true });
   const file = path.join(out, fileName);
   fs.writeFileSync(file, html);
