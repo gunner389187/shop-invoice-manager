@@ -2,7 +2,7 @@
 
 This folder holds the Android version of Shop Invoice Manager, made for phones like the Samsung Galaxy S23 (Android 8 or newer).
 
-It keeps **its own complete copy** of everything on the phone, so it works anywhere, even with no internet. Signed in to your shop account, it syncs online with the shop computer and any other device, from anywhere with signal, and each is a full backup of the others. It has no test mode. It runs the same app as the Windows version, inside a small Android shell that adds:
+It keeps **its own complete copy** of everything on the phone, so it works anywhere, even with no internet. Signed in with Google, it syncs with the shop computer and any other device through the shop's Google Drive, from anywhere with signal, and each is a full backup of the others. It has no test mode. It runs the same app as the Windows version, inside a small Android shell that adds:
 
 - **Camera and gallery** for inspection photos and your logo
 - **Saving files** (backups, spreadsheets) to *Downloads › Shop Invoices*
@@ -13,20 +13,15 @@ It keeps **its own complete copy** of everything on the phone, so it works anywh
 - **The back button** closes pop-ups and goes back a screen
 - **Saving as you go**: changes are written to the phone's storage, including when you switch apps
 
-## Online sync
+## Sign in with Google
 
-1. Set up your free Firebase project once, as described in [CLOUD-SETUP.md](../CLOUD-SETUP.md). Then create the shop account on the shop computer (*Settings → Account & online sync*).
-2. On the phone, tap **Sign in instead** on the welcome screen. If the app is already set up, go to **Settings → Account & online sync**. Paste the Firebase Web API key and Project ID if asked, then sign in.
+On the first screen, tap **Sign in with Google**. If the app is already set up, go to **Settings → Google account**. Google's page opens in the phone's browser: choose the shop's Google account, tap **Allow**, then **Back to the app**. Everything from the shop computer comes over by itself.
 
-Everything comes down to the phone. After that, changes go up a few seconds after you make them, and the phone catches up every minute and every time you open the app. Anything done with no signal, like a job written up at a roadside call, goes up when the signal comes back. If two devices both create invoice number 1052 while offline, one keeps it and the other gets the next free number, the same on every device.
-
-## Google Drive
-
-Under **Settings → Google Drive**, tap **Connect Google Drive**. Google's page opens in the phone's browser. Allow access, then tap **Back to the app**. The phone then backs itself up to your Drive every day, and can save each finished invoice there as a PDF. **Restore from Google Drive…** brings back any backup, including one made on the shop computer. Setup steps are in [DRIVE-SETUP.md](../DRIVE-SETUP.md).
+After that, the phone and the computer stay in step through the shop's Google Drive. Changes go up a few seconds after you make them, and the phone catches up every minute and every time you open the app. Jobs written up with no signal send once the signal is back. The phone also backs itself up to Drive every day, and can save each finished invoice as a PDF. See [GOOGLE-SETUP.md](../GOOGLE-SETUP.md).
 
 ## Keeping your records safe
 
-When the phone is signed in to the shop account, your account and every other device hold a full copy. If the phone is lost, install the app on a new one and sign in, and everything comes back. If you don't use online sync:
+When the phone is signed in with Google, your Google Drive and every other device hold a full copy. If the phone is lost, install the app on a new one and tap Sign in with Google, and everything comes back. If you don't sign in:
 
 - Every week or so, go to **Settings › Backups › Send a backup…** and pick Gmail or Google Drive. One file holds everything, photos included.
 - To restore, or to move to a new phone, install the app and go to **Settings › Backups › Restore from a backup file**.

@@ -16,6 +16,7 @@
  * a backup file. Windows (Electron) and Android each supply their own.
  */
 const crypto = require('crypto');
+const { SPEC, ORDER, SHOP_KEYS } = require('./sync');
 
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const FOLDER = 'application/vnd.google-apps.folder';
@@ -139,11 +140,18 @@ function createDrive({ db, setting, setSetting, secrets = { encrypt: s => s, dec
     try { const r = await fetch(`${urls().api}/about?fields=user(emailAddress,displayName)`, { headers: { Authorization: 'Bearer ' + accessToken } }); const me = await r.json(); email = me.user?.emailAddress || me.user?.displayName || ''; } catch {}
     setSetting('google_email', email);
     setSetting('google_error', '');
+    const sameAccount = email && email === setting('gsync_account');
     setSetting('google_refresh', secrets.encrypt(d.refresh_token));
     setSetting('google_folders', '');
+    if (!sameAccount) {
+      resetSync(); setSetting('gsync_account', email);
+      // Joining a shop that's already in this Google account: its shop details win over this device's.
+      try { if (await shopFile()) { setSetting('shop_mtime', 0); } } catch {}
+    }
     connecting = null;
-    if (setting('google_backup_on') === '') setSetting('google_backup_on', '1');
+    if (!setting('google_backup_on')) setSetting('google_backup_on', '1');
     start();
+    await syncNow().catch(() => {});
   }
   async function token() {
     if (accessToken && Date.now() < accessExpires - 60000) return accessToken;
@@ -157,7 +165,7 @@ function createDrive({ db, setting, setSetting, secrets = { encrypt: s => s, dec
   function forget() {
     accessToken = null;
     for (const k of ['google_refresh', 'google_email', 'google_folders']) setSetting(k, '');
-    stop();
+    stop(); stopSync(); syncState = 'idle';
   }
   async function disconnect() {
     const refresh = secrets.decrypt(setting('google_refresh') || '');
@@ -351,7 +359,8 @@ function createDrive({ db, setting, setSetting, secrets = { encrypt: s => s, dec
     })();
     return pdfRunning;
   }
-  function setOptions({ backup, pdf, pastInvoices }) {
+  function setOptions({ backup, pdf, pastInvoices, sync }) {
+    if (sync !== undefined) { setSetting('gsync_on', sync ? '1' : '0'); if (sync) startSync(); else stopSync(); }
     if (backup !== undefined) setSetting('google_backup_on', backup ? '1' : '0');
     if (pdf !== undefined) {
       const was = setting('google_pdf_on') === '1';
@@ -363,10 +372,267 @@ function createDrive({ db, setting, setSetting, secrets = { encrypt: s => s, dec
     return status();
   }
 
+  /* ---------------- sync through the shop's Google Drive ----------------
+     Every device signed in to the same Google account keeps a full copy and shares its changes through files in
+     Shop Invoice Manager › Sync (hidden tags mark them; the app can only see files it made):
+       • change files  — what changed on one device (records and deletions), newest change wins on merge
+       • a snapshot    — everything, written now and then so old change files can be tidied away
+       • Shop details  — the shop's name, logo, taxes and prices (newest wins)
+       • photos        — in Sync › Photos
+     Merging uses the same tested rules as before (last change wins, invoice-number clashes renumbered the same way
+     on every device, children that arrive before their parent wait for it). */
+  db.run('CREATE TABLE IF NOT EXISTS gsync_photos (file TEXT PRIMARY KEY)');
+  const PHOTO_RE = /^[a-f0-9]{32}\.(jpg|png|webp)$/;
+  const CHANGE_ROWS = 3000;              // records per change file
+  const OVERLAP = 10 * 60 * 1000;        // re-list this far back each time, in case Drive shows a file late
+  // Tests only (the test server sets these): tidy up after seconds instead of days.
+  const testEnv = (typeof process !== 'undefined' && process.env) || {};
+  const COMPACT_AFTER = Number(testEnv.SIM_TEST_GSYNC_COMPACT_AFTER) || 150; // old change files before a snapshot + tidy-up
+  const KEEP_CHANGES = Number(testEnv.SIM_TEST_GSYNC_KEEP_MS) || 2 * 864e5;   // change files newer than this are never tidied away
+  const COMPACT_EVERY = testEnv.SIM_TEST_GSYNC_KEEP_MS ? 0 : 6 * 3600e3;
+  let applyFn = null, syncRunning = null, syncState = 'idle', syncTimer = null, syncWatch = null, syncSeenSeq = -1;
+  const syncOn = () => connected() && setting('gsync_on') !== '0';
+  const syncFolder = () => folder('sync', 'Sync', ROOT);
+  const photoFolder = () => folder('sync-photos', 'Photos', ['sync', 'Sync', ROOT]);
+  const photoPath = f => (PHOTO_RE.test(f) && hooks.photosDir ? require('path').join(hooks.photosDir, f) : null);
+  const fsx = () => require('fs');
+
+  async function listAll(query, orderBy = 'modifiedTime', fields = 'id,name,modifiedTime,appProperties,size') {
+    const out = []; let pageToken = '';
+    for (let guard = 0; guard < 500; guard++) {
+      const r = await call(`${urls().api}/files?` + new URLSearchParams({ q: query + ' and trashed=false', orderBy, pageSize: '1000', fields: `nextPageToken,files(${fields})`, spaces: 'drive', ...(pageToken ? { pageToken } : {}) }));
+      out.push(...(r.files || []));
+      if (!r.nextPageToken) break;
+      pageToken = r.nextPageToken;
+    }
+    return out;
+  }
+  async function download(id) { const res = await call(`${urls().api}/files/${id}?alt=media`, { raw: true }); return new Uint8Array(await res.arrayBuffer()); }
+  const asText = u8 => new TextDecoder().decode(u8);
+  const toBytes = s => new TextEncoder().encode(s);
+
+  // Everything changed on this device since `since` (records and deletions), oldest first.
+  function collect(since) {
+    const out = [];
+    for (const t of ORDER) {
+      const { cols, fks } = SPEC[t];
+      const fkSel = Object.entries(fks).map(([fk, [parent]]) => `(SELECT uid FROM ${parent} WHERE id = x.${fk}) AS ${fk}`).join(', ');
+      for (const r of db.all(`SELECT x.uid, x.mtime, x.origin, x.seq, ${cols.map(c => 'x.' + c).join(', ')}${fkSel ? ', ' + fkSel : ''} FROM ${t} x WHERE x.seq > ?`, [since])) {
+        const { uid, mtime, origin, seq, ...d } = r;
+        out.push({ t, uid, mtime, origin, seq, d });
+      }
+    }
+    const tombs = db.all('SELECT tbl AS t, uid, mtime, origin, seq FROM tombstones WHERE seq > ?', [since]).filter(tb => SPEC[tb.t]);
+    return { rows: out.sort((a, b) => a.seq - b.seq), tombs };
+  }
+
+  async function pushChanges() {
+    const since = Number(setting('gsync_last_pushed')) || 0;
+    const top = db.seq();
+    const { rows, tombs } = collect(since);
+    if (!rows.length && !tombs.length) { setSetting('gsync_last_pushed', top); return 0; }
+    const parent = await withFolders(syncFolder);
+    // Deletions ride with the first file; big first uploads are split so each file stays small.
+    for (let i = 0; i < Math.max(rows.length, 1); i += CHANGE_ROWS) {
+      const part = rows.slice(i, i + CHANGE_ROWS);
+      const body = JSON.stringify({ v: 1, device: deviceId(), rows: part, tombs: i === 0 ? tombs : [] });
+      await withFolders(async () => upload({ meta: { name: `changes ${deviceId().slice(0, 8)} ${Date.now()}-${i}.json`, parents: [await syncFolder()], appProperties: { sim_kind: 'chg', sim_device: deviceId() } }, bytes: toBytes(body), mime: 'application/json' }));
+      setSetting('gsync_last_pushed', i + CHANGE_ROWS >= rows.length ? top : part[part.length - 1].seq);
+    }
+    void parent;
+    return rows.length + tombs.length;
+  }
+
+  function applyBatch(rows, tombs) {
+    let pending = []; try { pending = JSON.parse(setting('gsync_pending') || '[]'); } catch {}
+    const seen = new Set(rows.map(r => r.t + r.uid));
+    const all = [...rows.map(r => ({ ...r, seq: 0 })), ...pending.filter(r => !seen.has(r.t + r.uid))];
+    const pushedUpTo = Number(setting('gsync_last_pushed')) || 0;
+    const before = db.seq();
+    const stats = all.length || tombs.length ? applyFn({ rows: all, tombs: tombs.map(x => ({ ...x, seq: 0 })) }, { asHub: false, cloud: true }) : { applied: 0, skipped: 0, deleted: 0, renumbered: 0, orphans: [] };
+    // What we just wrote came from the other devices; no need to send it back (unless something changed here meanwhile).
+    if (before === pushedUpTo && !stats.renumbered) setSetting('gsync_last_pushed', db.seq());
+    setSetting('gsync_pending', stats.orphans.length ? JSON.stringify(stats.orphans.slice(-5000)) : '');
+    return stats;
+  }
+
+  async function pullChanges() {
+    const parent = await withFolders(syncFolder);
+    const cursor = setting('gsync_pulled_at') || '';
+    const totals = { received: 0, applied: 0, deleted: 0, renumbered: 0 };
+    const add = s => { totals.applied += s.applied; totals.deleted += s.deleted; totals.renumbered += s.renumbered; };
+    // A new device, or one that was away long enough for old change files to be tidied: start from the latest snapshot.
+    const snaps = await listAll(`'${parent}' in parents and appProperties has { key='sim_kind' and value='snap' }`, 'modifiedTime desc');
+    const snap = snaps[0];
+    if (snap && (!cursor || cursor < (snap.appProperties?.sim_cut || ''))) {
+      const data = JSON.parse(asText(await download(snap.id)));
+      add(applyBatch(data.rows || [], data.tombs || []));
+      totals.received += (data.rows || []).length;
+      setSetting('gsync_pulled_at', snap.appProperties.sim_cut); setSetting('gsync_seen', '{}');
+    }
+    const from = setting('gsync_pulled_at') || '';
+    const since = from ? new Date(Date.parse(from) - OVERLAP).toISOString() : '';
+    const files = await listAll(`'${parent}' in parents and appProperties has { key='sim_kind' and value='chg' }${since ? ` and modifiedTime > '${since}'` : ''}`);
+    let seen = {}; try { seen = JSON.parse(setting('gsync_seen') || '{}'); } catch {}
+    let newest = from;
+    const rows = [], tombs = [];
+    for (const f of files) {
+      if (f.modifiedTime > newest) newest = f.modifiedTime;
+      if (seen[f.id] || f.appProperties?.sim_device === deviceId()) { seen[f.id] = f.modifiedTime; continue; }
+      const data = JSON.parse(asText(await download(f.id)));
+      rows.push(...(data.rows || [])); tombs.push(...(data.tombs || []));
+      seen[f.id] = f.modifiedTime;
+      if (rows.length >= 20000) { add(applyBatch(rows.splice(0), tombs.splice(0))); }
+    }
+    if (rows.length || tombs.length) add(applyBatch(rows, tombs));
+    totals.received += files.length;
+    // Forget ids older than the overlap window, so the list stays small.
+    const keepAfter = newest ? new Date(Date.parse(newest) - OVERLAP - 60000).toISOString() : '';
+    for (const [id, t] of Object.entries(seen)) if (keepAfter && t < keepAfter) delete seen[id];
+    setSetting('gsync_seen', JSON.stringify(seen));
+    if (newest) setSetting('gsync_pulled_at', newest);
+    return totals;
+  }
+
+  // Shop details: the newest change on any device wins; a device that was never set up never overwrites.
+  async function shopFile() { return (await listAll(`'${await withFolders(syncFolder)}' in parents and appProperties has { key='sim_kind' and value='shop' }`))[0]; }
+  async function pushShop(existing) {
+    const mine = Number(setting('shop_mtime')) || 0;
+    if (!mine || mine <= (Number(setting('gsync_shop_pushed')) || 0)) return;
+    const f = existing === undefined ? await shopFile() : existing;
+    if (f && Number(f.appProperties?.sim_mtime || 0) >= mine) return;
+    const shop = Object.fromEntries(SHOP_KEYS.map(k => [k, setting(k) ?? '']));
+    const meta = { name: 'Shop details.json', parents: [await withFolders(syncFolder)], appProperties: { sim_kind: 'shop', sim_mtime: String(mine), sim_device: deviceId() } };
+    await upload({ id: f?.id, meta, bytes: toBytes(JSON.stringify({ data: shop, mtime: mine })), mime: 'application/json' });
+    setSetting('gsync_shop_pushed', mine);
+  }
+  async function pullShop(f) {
+    if (!f) return false;
+    const theirs = Number(f.appProperties?.sim_mtime || 0);
+    if (theirs <= (Number(setting('shop_mtime')) || 0)) return false;
+    const { data } = JSON.parse(asText(await download(f.id)));
+    for (const k of SHOP_KEYS) if (data && data[k] != null) setSetting(k, data[k]);
+    setSetting('shop_mtime', theirs); setSetting('gsync_shop_pushed', theirs);
+    if (data?.shop_name) setSetting('setup_done', '1');
+    return true;
+  }
+
+  async function pushPhotos() {
+    if (!hooks.photosDir) return 0;
+    const files = db.all('SELECT DISTINCT file FROM photos WHERE file NOT IN (SELECT file FROM gsync_photos)').map(r => r.file);
+    let n = 0;
+    for (const file of files) {
+      const p = photoPath(file);
+      if (!p || !fsx().existsSync(p)) continue;
+      const bytes = fsx().readFileSync(p);
+      await withFolders(async () => upload({ meta: { name: file, parents: [await photoFolder()], appProperties: { sim_photo: file } }, bytes, mime: file.endsWith('.png') ? 'image/png' : file.endsWith('.webp') ? 'image/webp' : 'image/jpeg' }));
+      db.run('INSERT OR IGNORE INTO gsync_photos (file) VALUES (?)', [file]);
+      n++;
+    }
+    return n;
+  }
+  async function pullPhotos() {
+    if (!hooks.photosDir) return 0;
+    const missing = db.all('SELECT DISTINCT file FROM photos').map(r => r.file).filter(f => { const p = photoPath(f); return p && !fsx().existsSync(p); });
+    if (!missing.length) return 0;
+    const want = new Set(missing);
+    const list = await listAll(`'${await withFolders(photoFolder)}' in parents`, 'modifiedTime', 'id,name,appProperties');
+    let n = 0;
+    for (const f of list) {
+      const file = f.appProperties?.sim_photo || f.name;
+      if (!want.has(file)) continue;
+      fsx().mkdirSync(hooks.photosDir, { recursive: true });
+      fsx().writeFileSync(photoPath(file), Buffer.from(await download(f.id)));
+      db.run('INSERT OR IGNORE INTO gsync_photos (file) VALUES (?)', [file]);
+      want.delete(file); n++;
+    }
+    return n;
+  }
+
+  // Now and then one device writes a snapshot of everything and moves old change files to Drive's bin.
+  async function maybeCompact() {
+    if (Date.now() - (Number(setting('gsync_last_compact')) || 0) < COMPACT_EVERY) return false;
+    setSetting('gsync_last_compact', Date.now());
+    const parent = await withFolders(syncFolder);
+    const cut = new Date(Date.now() - KEEP_CHANGES).toISOString();
+    const old = await listAll(`'${parent}' in parents and appProperties has { key='sim_kind' and value='chg' } and modifiedTime < '${cut}'`, 'modifiedTime', 'id,modifiedTime');
+    if (old.length < COMPACT_AFTER) return false;
+    // We've just pulled, so this device holds every change up to now; the snapshot is safe to start from at `cut`.
+    const { rows, tombs } = collect(0);
+    await upload({ meta: { name: `snapshot ${new Date().toISOString().slice(0, 10)}.json`, parents: [parent], appProperties: { sim_kind: 'snap', sim_cut: cut, sim_device: deviceId() } }, bytes: toBytes(JSON.stringify({ v: 1, rows, tombs })), mime: 'application/json' });
+    for (const f of old) { try { await call(`${urls().api}/files/${f.id}`, { method: 'PATCH', json: { trashed: true } }); } catch {} }
+    const snaps = await listAll(`'${parent}' in parents and appProperties has { key='sim_kind' and value='snap' }`, 'modifiedTime desc', 'id');
+    for (const s of snaps.slice(2)) { try { await call(`${urls().api}/files/${s.id}`, { method: 'PATCH', json: { trashed: true } }); } catch {} }
+    return true;
+  }
+
+  async function syncNow() {
+    if (!connected()) return { ok: false, error: 'Sign in with Google first.' };
+    if (setting('gsync_on') === '0') return { ok: false, error: 'Sync is turned off on this device.' };
+    if (!applyFn) return { ok: false, error: 'Sync isn’t ready yet.' };
+    if (syncRunning) return syncRunning;
+    syncRunning = (async () => {
+      await null;
+      syncState = 'syncing';
+      try {
+        const sent = await pushChanges();
+        const down = await pullChanges();
+        const sf = await shopFile();
+        const shop = await pullShop(sf);
+        // Shop details never shared yet: share them as the oldest version, so a real change elsewhere still wins.
+        if (!(Number(setting('shop_mtime')) > 0) && setting('setup_done') === '1') setSetting('shop_mtime', 1);
+        await pushShop(shop ? undefined : sf);
+        // Our invoices renumbered because of a clash with another device go straight back up.
+        if (down.renumbered) await pushChanges();
+        const photosUp = await pushPhotos(), photosDown = await pullPhotos();
+        await maybeCompact().catch(() => false);
+        setSetting('gsync_last_ok', new Date().toISOString()); setSetting('gsync_last_error', '');
+        syncState = 'idle';
+        return { ok: true, sent, ...down, shop, photos: photosUp + photosDown };
+      } catch (e) {
+        setSetting('gsync_last_error', e.message);
+        syncState = e.code === 'OFFLINE' ? 'offline' : 'error';
+        return { ok: false, error: e.message, code: e.code || '' };
+      } finally {
+        syncRunning = null; syncSeenSeq = db.seq();
+        if (syncState === 'idle' && db.seq() > (Number(setting('gsync_last_pushed')) || 0)) setTimeout(() => { if (syncTimer) syncNow(); }, 3000);
+      }
+    })();
+    return syncRunning;
+  }
+  function startSync() {
+    stopSync();
+    if (!syncOn()) return;
+    syncTimer = setInterval(() => syncNow(), 60000);
+    // A few seconds after any change on this device, send it.
+    let quiet = 0;
+    syncWatch = setInterval(() => {
+      const s = db.seq();
+      if (s === syncSeenSeq) return;
+      if (!quiet) quiet = Date.now();
+      if (Date.now() - quiet >= 3000) { quiet = 0; syncSeenSeq = s; syncNow(); }
+    }, 1000);
+    setTimeout(() => syncNow(), 500);
+  }
+  function stopSync() { clearInterval(syncTimer); clearInterval(syncWatch); syncTimer = syncWatch = null; }
+  function syncStatus() {
+    return {
+      on: syncOn(), state: syncRunning ? 'syncing' : syncState,
+      last_ok: setting('gsync_last_ok') || '', last_error: setting('gsync_last_error') || '',
+      pending: connected() ? (c => c.rows.length + c.tombs.length)(collect(Number(setting('gsync_last_pushed')) || 0)) : 0
+    };
+  }
+  function resetSync() {
+    for (const k of ['gsync_pulled_at', 'gsync_seen', 'gsync_pending', 'gsync_last_error', 'gsync_shop_pushed', 'gsync_last_compact']) setSetting(k, '');
+    setSetting('gsync_last_pushed', 0);
+    db.run('DELETE FROM gsync_photos');
+  }
+
   /* ---------------- schedule ---------------- */
   function start() {
     stop();
     if (!connected()) return;
+    startSync();
     // Daily backup: checked every 30 minutes (and soon after start).
     const daily = () => { if (setting('google_backup_on') !== '0' && setting('google_last_backup_day') !== today()) backupNow(); };
     timer = setInterval(() => { daily(); pdfRound(); }, 30 * 60 * 1000);
@@ -379,7 +645,7 @@ function createDrive({ db, setting, setSetting, secrets = { encrypt: s => s, dec
       lastSeq = s; quietSince = Date.now();
     }, 2000);
   }
-  function stop() { clearInterval(timer); clearInterval(watch); timer = watch = null; }
+  function stop() { clearInterval(timer); clearInterval(watch); timer = watch = null; stopSync(); }
 
   function status() {
     return {
@@ -388,12 +654,13 @@ function createDrive({ db, setting, setSetting, secrets = { encrypt: s => s, dec
       connected: connected(), email: setting('google_email') || '',
       connecting: !!(connecting && !connecting.error && Date.now() - connecting.started < 10 * 60 * 1000), connectUrl: connecting?.url || '',
       error: (connecting && connecting.error) || setting('google_error') || '',
+      sync: syncStatus(),
       backup: { on: setting('google_backup_on') !== '0', last: setting('google_last_backup') || '', error: setting('google_backup_error') || '', running: !!backupRunning, available: !!hooks.backupBytes },
       pdf: { on: setting('google_pdf_on') === '1', last: setting('google_last_pdf') || '', error: setting('google_pdf_error') || '', running: pdfState.running, waiting: connected() && setting('google_pdf_on') === '1' ? pdfCandidates().length : 0, saved: db.get('SELECT COUNT(*) n FROM drive_pdfs').n, available: !!hooks.invoicePdf }
     };
   }
 
-  return { connect, disconnect, configure, status, backupNow, listBackups, restore, pdfRound, setOptions, start, stop, connected, _token: token };
+  return { connect, disconnect, configure, status, backupNow, listBackups, restore, pdfRound, setOptions, start, stop, connected, syncNow, syncStatus, setApply(fn) { applyFn = fn; }, _token: token };
 }
 
 module.exports = { createDrive };

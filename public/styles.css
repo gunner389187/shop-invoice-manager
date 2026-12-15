@@ -565,3 +565,13 @@ a.set-row.card{border:1px solid var(--line)}
 .row-item .ri-main.who{flex-direction:row;align-items:center}
 .row-item .ri-amt small.show-sm{display:none}
 @media (max-width:760px){.row-item .ri-amt small.show-sm{display:block;color:var(--muted)}}
+
+/* Google account page */
+.g-benefits{list-style:none;margin:0;padding:0;display:grid;gap:12px}
+.g-benefits li{display:flex;flex-direction:column;gap:2px;padding-left:30px;position:relative}
+.g-benefits li::before{content:'✓';position:absolute;left:0;top:0;width:20px;height:20px;border-radius:50%;background:var(--ok-bg);color:var(--ok);font-size:12px;font-weight:800;display:flex;align-items:center;justify-content:center}
+.g-benefits span{color:var(--muted);font-size:14px}
+.btn.g-btn{background:#fff;color:#1F1F1F;border:1px solid #DADCE0;font-weight:600;gap:12px}
+.btn.g-btn:hover{background:#F8FAFF;color:#1F1F1F}
+:root[data-theme="dark"] .btn.g-btn{background:#131314;color:#E3E3E3;border-color:#8E918F}
+.who .avatar svg{width:20px;height:20px}

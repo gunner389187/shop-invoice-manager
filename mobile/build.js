@@ -30,16 +30,12 @@ async function build(edition, fileName) {
     inject: [], logLevel: 'warning', nodePaths: [path.join(root, 'node_modules')], absWorkingDir: root
   });
   const core = r.outputFiles[0].text;
-  // Optional: the shop's Firebase project built in (cloud-config.json or the CLOUD_API_KEY / CLOUD_PROJECT_ID
-  // environment variables at build time), so each device only needs a username and password.
+  // Optional: the app's Google Client ID built in (cloud-config.json, or GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET at
+  // build time), so each device only taps "Sign in with Google".
   let cloudDefaults = {};
   try { cloudDefaults = JSON.parse(fs.readFileSync(path.join(root, 'cloud-config.json'), 'utf8')); } catch {}
-  if (process.env.CLOUD_API_KEY && process.env.CLOUD_PROJECT_ID) Object.assign(cloudDefaults, { apiKey: process.env.CLOUD_API_KEY, projectId: process.env.CLOUD_PROJECT_ID });
   if (process.env.GOOGLE_CLIENT_ID) Object.assign(cloudDefaults, { googleClientId: process.env.GOOGLE_CLIENT_ID, googleClientSecret: process.env.GOOGLE_CLIENT_SECRET || '' });
-  cloudDefaults = {
-    ...(cloudDefaults.apiKey && cloudDefaults.projectId ? { apiKey: String(cloudDefaults.apiKey), projectId: String(cloudDefaults.projectId) } : {}),
-    ...(cloudDefaults.googleClientId ? { googleClientId: String(cloudDefaults.googleClientId), googleClientSecret: String(cloudDefaults.googleClientSecret || '') } : {})
-  };
+  cloudDefaults = cloudDefaults.googleClientId ? { googleClientId: String(cloudDefaults.googleClientId), googleClientSecret: String(cloudDefaults.googleClientSecret || '') } : {};
   const wasm = fs.readFileSync(require.resolve('sql.js/dist/sql-wasm.wasm')).toString('base64');
   const pub = p => fs.readFileSync(path.join(root, 'public', p), 'utf8');
   const icon = 'data:image/png;base64,' + fs.readFileSync(path.join(root, 'public', 'icon.png')).toString('base64');

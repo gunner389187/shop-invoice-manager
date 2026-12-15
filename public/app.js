@@ -190,11 +190,11 @@ async function routeOnce() {
 window.addEventListener('hashchange', router);
 // When the phone app goes to the background: save an open order's edits, then write everything to storage.
 let openOrderSave = null;
-// When the phone app comes back to the screen: catch up with the online account straight away.
+// When the phone app comes back to the screen: catch up with Google Drive straight away.
 window.__appResume = async () => {
   try {
-    if (!ME.cloud?.signedIn) return;
-    const r = await api('/cloud/sync', { method: 'POST' });
+    if (!SYNCED()) return;
+    const r = await api('/drive/sync', { method: 'POST' });
     if (r && (r.applied || r.deleted || r.renumbered || r.shop) && !dirty && !/\/invoice\/\d+$/.test(location.hash)) { await loadSettings(); router(); }
   } catch {}
 };
@@ -287,7 +287,7 @@ async function renderDashboard() {
     <a href="#/reminders"><span class="q-ico">${svgI('bell')}</span><strong>Reminders</strong><small>${s.reminders_due ? `${s.reminders_due} due` : 'None due'}</small></a>
   </div>` : ''}
   ${gettingStarted(s)}
-  ${STANDALONE() && s.counts.invoices >= 5 && backupDue() && !ME.cloud?.signedIn && !DRIVE_CONNECTED() ? `<a class="card pad backup-nudge" href="#/settings/backups"><strong>Time for a backup</strong><span>Everything is saved on this phone. Send a copy to your email or Google Drive, or turn on online sync, so a lost phone doesn’t mean lost invoices.</span><b aria-hidden="true">›</b></a>` : ''}
+  ${STANDALONE() && s.counts.invoices >= 5 && backupDue() && !SYNCED() && !DRIVE_CONNECTED() ? `<a class="card pad backup-nudge" href="#/settings/backups"><strong>Time for a backup</strong><span>Everything is saved on this phone. Send a copy to your email or Google Drive, or turn on online sync, so a lost phone doesn’t mean lost invoices.</span><b aria-hidden="true">›</b></a>` : ''}
   <div class="stats">
     <a class="card pad stat" href="#/orders"><span class="k">In the shop</span><span class="n">${s.open}</span><span class="s">${s.awaiting_approval} waiting approval · ${s.in_progress} being worked on</span></a>
     <a class="card pad stat" href="#/invoices?pay=owing"><span class="k">Owed to you</span><span class="n" style="color:${s.unpaid_total > 0 ? 'var(--bad)' : 'inherit'}">${money(s.unpaid_total)}</span><span class="s">${s.unpaid_count} invoice${s.unpaid_count === 1 ? '' : 's'} not fully paid</span></a>
@@ -1230,6 +1230,7 @@ async function renderVehicle(id) {
 /* ---------------- settings ---------------- */
 /* ---------------- settings: a simple menu, one plain page per topic ---------------- */
 let DRIVE_ST = null;
+let JOINING = false; // signing in from the welcome screen (a new device joining the shop)
 const ICONS = {
   drive: '<path d="M8.5 3h7l6 10.5-3.5 6H5.5L2 13.5z"/><path d="M8.5 3 15 13.5H2M15.5 3 9 13.5M12 13.5l3.5 6"/>',
   cloud: '<path d="M7 18h10a4 4 0 0 0 .6-7.96A6 6 0 0 0 6.1 9.2 4.5 4.5 0 0 0 7 18z"/>',
@@ -1277,7 +1278,7 @@ async function renderSettings(page) {
   if (!ME.local) return renderRemoteMore();
   const [s, sy] = await Promise.all([api('/settings'), api('/sync/status')]);
   const client = sy.role === 'client';
-  const pages = { account: setAccount, drive: setDrive, services: setServices, shop: setShop, look: setLook, prices: setPrices, messages: setMessages, reminders: setReminders, inspection: setInspection, devices: setDevices, backups: setBackups, screen: setScreen, test: setTest };
+  const pages = { account: setDrive, google: setDrive, drive: setDrive, services: setServices, shop: setShop, look: setLook, prices: setPrices, messages: setMessages, reminders: setReminders, inspection: setInspection, devices: setDevices, backups: setBackups, screen: setScreen, test: setTest };
   if (STANDALONE()) delete pages.test;
   if (PHONE()) delete pages.devices;
   if (!page || !pages[page]) { DRIVE_ST = await api('/drive/status').catch(() => null); return setHome(s, sy); }
@@ -1308,9 +1309,9 @@ async function setHome(s, sy) {
   const row = (id, icon, title, sub, flag = '') => `<a class="set-row" href="#/settings/${id}">${ico(icon)}<span><strong>${title}</strong><span>${sub}</span></span>${flag}<b aria-hidden="true">›</b></a>`;
   const todo = t => `<em class="set-flag">${t}</em>`;
   const msgSub = PHONE() ? 'Wording for invoice and reminder messages' : email || sms ? [email ? 'Email is set up' : 'Email not set up', sms ? 'texting is set up' : 'texting not set up'].join(' · ') : 'Send invoices and reminders by email or text';
-  const cl = ME.cloud || {};
-  const acctSub = ME.testMode ? 'Off while test mode is on' : cl.signedIn ? `Signed in as ${esc(cl.login)} · ${cl.last_error ? 'not synced right now' : 'synced ' + ago(cl.last_ok)}` : 'Sign in so every computer and phone has every invoice';
-  const acctFlag = ME.testMode ? '' : cl.signedIn ? (cl.last_error && cl.state !== 'offline' ? todo('Check') : '') : todo('Set up');
+  const gs = ME.gsync || {};
+  const acctSub = ME.testMode ? 'Off while test mode is on' : gs.connected ? `${esc(gs.email || 'Signed in')} · ${!gs.on ? 'sync off on this device' : gs.last_error ? 'not synced right now' : 'synced ' + ago(gs.last_ok)}` : 'Sign in with Google to sync your devices and back up';
+  const acctFlag = ME.testMode || (DRIVE_ST && !DRIVE_ST.available) ? '' : gs.connected ? (gs.last_error && gs.state !== 'offline' ? todo('Check') : '') : todo('Set up');
   const devSub = s.remote_enabled ? 'On · phones on the shop Wi-Fi can look at invoices' : 'Off';
   view.innerHTML = `<div class="set-page">
     <h1>Settings</h1>
@@ -1328,13 +1329,11 @@ async function setHome(s, sy) {
       ${row('inspection', 'check', 'Inspection checklist', `${checks} thing${checks === 1 ? '' : 's'} to check`)}
     </div></div>
     <div class="set-group"><h2>Account</h2><div class="set-list card">
-      ${row('account', 'cloud', 'Account &amp; online sync', acctSub, acctFlag)}
-      ${DRIVE_ST && DRIVE_ST.available ? row('drive', 'drive', 'Google Drive', DRIVE_ST.connected ? `${esc(DRIVE_ST.email || 'Connected')} · ${DRIVE_ST.backup.last ? 'backed up ' + ago(DRIVE_ST.backup.last) : 'no backup yet'}` : 'Daily backups and invoice PDFs in your Google Drive',
-        DRIVE_ST.connected ? (DRIVE_ST.backup.error || DRIVE_ST.pdf.error ? todo('Check') : '') : todo('New')) : ''}
+      ${!DRIVE_ST || DRIVE_ST.available || DRIVE_ST.testMode ? row('drive', 'cloud', 'Google account: sync &amp; backup', acctSub, acctFlag) : ''}
     </div></div>
     <div class="set-group"><h2>This ${PHONE() ? 'phone' : 'computer'}</h2><div class="set-list card">
       ${PHONE() ? '' : row('devices', 'phone', 'Look at invoices from a phone’s browser', devSub)}
-      ${row('backups', 'save', 'Backups', cl.signedIn ? 'Your online account keeps a copy too · you can also save one' : PHONE() ? 'Save a copy of everything on this phone' : 'A copy is saved automatically every day', PHONE() && !cl.signedIn && backupDue() ? todo('Back up') : '')}
+      ${row('backups', 'save', 'Backups', gs.connected ? 'Your Google Drive keeps a copy every day · you can also save one' : PHONE() ? 'Save a copy of everything on this phone' : 'A copy is saved automatically every day', PHONE() && !gs.connected && backupDue() ? todo('Back up') : '')}
       ${row('screen', 'moon', 'Light or dark screen', theme)}
       ${STANDALONE() ? '' : row('test', 'flask', 'Test mode', ME.testMode ? 'On now — you’re using practice data' : 'Practice with made-up customers and invoices', ME.testMode ? todo('On') : '')}
     </div></div></div>`;
@@ -1664,7 +1663,7 @@ async function setInspection(s) {
 /* ----- Phones & other computers ----- */
 async function setDevices(s, sy) {
   const net = await api('/network');
-  view.innerHTML = setPage('Look at invoices from a phone’s browser', 'For a quick look from any phone or tablet at the shop, without installing anything. To keep a full copy on the Android app or another computer, use <a href="#/settings/account">Account &amp; online sync</a> instead.', `
+  view.innerHTML = setPage('Look at invoices from a phone’s browser', 'For a quick look from any phone or tablet at the shop, without installing anything. To keep a full copy on the Android app or another computer, use <a href="#/settings/drive">Sign in with Google</a> instead.', `
     <section class="card pad stack" style="gap:12px">
       <div class="li-top"><h2 class="set-h">Phone browser access</h2>${s.remote_enabled ? '<span class="pill completed">On</span>' : '<span class="pill estimate">Off</span>'}</div>
       <div class="hint">Set a PIN, then open the address below in the web browser on any phone or tablet connected to the shop Wi-Fi. It shows what’s on this computer — nothing is stored on the phone.</div>
@@ -1723,12 +1722,12 @@ async function setBackups() {
     const lastTxt = last ? (days <= 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`) : 'never';
     const autos = (await window.SIM_LOCAL.listAutoBackups?.()) || [];
     const fname = `Shop Invoices backup ${todayStr()}.db`;
-    const synced = !!ME.cloud?.signedIn;
+    const synced = SYNCED();
     view.innerHTML = setPage('Backups', synced
-      ? 'This phone is signed in to your shop account, so your online account and every other signed-in device have a full copy of everything — if the phone is lost or broken, nothing is lost. You can also save a backup file here.'
+      ? 'This phone is signed in with Google, so your Google Drive and every other signed-in device have a full copy of everything — if the phone is lost or broken, nothing is lost. You can also save a backup file here.'
       : STANDALONE()
       ? 'Everything is stored only on this phone. If the phone is lost, broken or reset, or the app is removed, your records go with it. Every week or so, send a backup somewhere safe — like your email or Google Drive — or turn on online sync (Settings → Account &amp; online sync) so your account keeps a full copy.'
-      : 'Everything is stored on this phone. If you clear your browser’s data it’s gone, so save a backup now and then — or turn on online sync.', `
+      : 'Everything is stored on this phone. If you clear your browser’s data it’s gone, so save a backup now and then — or sign in with Google so your Drive keeps a copy.', `
       <section class="card pad stack" style="gap:12px">
         <div class="li-top"><div><div class="label">Last backup you made</div><div style="font-size:20px;font-weight:700;margin-top:4px">${esc(lastTxt[0].toUpperCase() + lastTxt.slice(1))}</div></div>
           ${synced ? '<span class="pill completed">Synced</span>' : days == null || days > 14 ? '<span class="pill estimate">Time for a backup</span>' : '<span class="pill completed">Up to date</span>'}</div>
@@ -1896,7 +1895,7 @@ async function drawStorage(box) {
       <strong>Saved on this ${st.device}</strong>
       <div class="small muted" style="margin-top:4px;line-height:1.6">All ${c.invoices.toLocaleString()} invoice${c.invoices === 1 ? '' : 's'} and repair orders, ${c.customers.toLocaleString()} customer${c.customers === 1 ? '' : 's'}, ${c.vehicles.toLocaleString()} vehicle${c.vehicles === 1 ? '' : 's'} and ${c.photos.toLocaleString()} photo${c.photos === 1 ? '' : 's'} are kept right here (${fmtBytes(st.bytes)}), so the app works with no internet.
       ${st.path ? `<br>Folder: <span class="addr" style="font-size:12.5px">${esc(st.path)}</span>` : ''}
-      <br>${ME.cloud?.signedIn ? 'Online sync keeps a matching copy on your other devices.' : 'Turn on <a href="#/settings/account">online sync</a> or <a href="#/settings/drive">Google Drive backups</a> to keep a second copy somewhere else.'}</div></div></div>`;
+      <br>${SYNCED() ? 'Your other devices and your Google Drive keep a matching copy.' : DRIVE_CONNECTED() ? 'Your Google Drive keeps a daily backup.' : '<a href="#/settings/drive">Sign in with Google</a> to keep a second copy in your Google Drive and sync your other devices.'}</div></div></div>`;
   } catch { box.remove(); }
 }
 
@@ -1926,13 +1925,13 @@ const HELP = [
   ]],
   ['Your data, sync and backups', [
     ['Where are my invoices kept?', '<p>On this device. Every invoice, customer, vehicle and photo is saved here, so the app works with no internet. The box above shows exactly how much is stored.</p>'],
-    ['How do I keep the computer and phone the same?', '<p>Turn on <b>online sync</b> (Settings → Account &amp; online sync) and sign in with the same shop account on each device. Each one keeps a complete copy and they stay in step over the internet.</p>'],
-    ['How do I back up?', `<p>${PHONE() ? 'Settings → Backups lets you send a backup file to yourself.' : 'The computer saves a backup copy every day by itself (Settings → Backups).'} You can also connect <b>Google Drive</b> (Settings → Google Drive) for a daily backup there, and restore it on any device.</p>`],
-    ['I got a new phone or computer. How do I get everything back?', '<p>Install the app and choose <b>Sign in</b> on the first screen — online sync brings everything over. Or connect Google Drive and use <b>Restore from Google Drive</b>.</p>']
+    ['How do I keep the computer and phone the same?', '<p>Tap <b>Sign in with Google</b> (Settings → Google account) on each computer and phone, using the same Google account. Each one keeps a complete copy and they share changes through your Google Drive, usually within a minute.</p>'],
+    ['How do I back up?', `<p>${PHONE() ? 'Settings → Backups lets you send a backup file to yourself.' : 'The computer saves a backup copy every day by itself (Settings → Backups).'} You can also <b>sign in with Google</b> (Settings → Google account) for a daily backup in your Google Drive, and restore it on any device.</p>`],
+    ['I got a new phone or computer. How do I get everything back?', '<p>Install the app and tap <b>Sign in with Google</b> on the first screen, with the shop’s Google account. Everything comes over by itself. You can also use <b>Restore from Google Drive</b> to go back to a daily backup.</p>']
   ]],
   ['Something’s not right', [
     ['It says “Not saved”.', '<p>Check the message next to it. If you’re on a phone, make sure there’s enough storage space. Then tap <b>Save</b>. Nothing you typed is lost while the page is open.</p>'],
-    ['Online sync says it needs attention.', '<p>Open Settings → Account &amp; online sync. It explains the problem in plain words (no internet, wrong password, a Firebase setup step) and has a <b>Sync now</b> button.</p>'],
+    ['Sync says it needs attention.', '<p>Open Settings → <b>Google account</b>. It explains the problem in plain words (no internet, Google access removed, Drive full) and has a <b>Sync now</b> button. Nothing is lost while it waits.</p>'],
     ['I want to practise without messing up real invoices.', `<p>${STANDALONE() ? 'Make a test customer, then delete their repair orders when you’re done.' : 'Turn on <b>Test mode</b> in Settings. You get made-up customers and invoices to practise on, and nothing touches your real records.'}</p>`]
   ]]
 ];
@@ -2026,7 +2025,7 @@ async function renderWelcome() {
     let body = '';
     if (k === 'start') body = `<h1>Welcome to Shop Invoice Manager</h1><p class="lead">Write repair orders, turn them into invoices, take payments and remind customers when service is due. Let’s get your shop set up — it takes about two minutes.</p>
       <div class="wiz-choice"><button type="button" id="w_new"><span class="q-ico" style="width:44px;height:44px;border-radius:12px;background:var(--accent-soft);display:flex;align-items:center;justify-content:center">${svgI('plus').replace('<svg ', '<svg style="width:22px;height:22px;fill:none;stroke:var(--accent);stroke-width:2.2" ')}</span><span><strong>Set up a new shop</strong><small>First time using the app</small></span></button>
-      <button type="button" id="w_signin"><span class="q-ico" style="width:44px;height:44px;border-radius:12px;background:var(--info-bg);display:flex;align-items:center;justify-content:center">${svgI('customers').replace('<svg ', '<svg style="width:22px;height:22px;fill:none;stroke:var(--info);stroke-width:1.9" ')}</span><span><strong>Sign in instead</strong><small>Already use it on another computer or phone? Everything comes over.</small></span></button></div>`;
+      <button type="button" id="w_signin"><span class="q-ico" style="width:44px;height:44px;border-radius:12px;background:var(--info-bg);display:flex;align-items:center;justify-content:center">${svgI('customers').replace('<svg ', '<svg style="width:22px;height:22px;fill:none;stroke:var(--info);stroke-width:1.9" ')}</span><span><strong>Sign in with Google</strong><small>Already use it on another computer or phone? Sign in with the same Google account and everything comes over.</small></span></button></div>`;
     if (k === 'shop') body = `<h1>Your shop</h1><p class="lead">This goes at the top of every invoice. You can change it later in Settings.</p>
       <div class="stack" style="gap:14px">
       <div class="field"><label for="w_name">Shop name</label><input class="input" id="w_name" required value="${esc(v.shop_name === 'My Auto Repair' ? '' : v.shop_name)}" placeholder="e.g. Main Street Auto"></div>
@@ -2079,7 +2078,7 @@ async function renderWelcome() {
   };
   const wire = k => {
     $('#w_new')?.addEventListener('click', () => { step = 1; draw(); });
-    $('#w_signin')?.addEventListener('click', () => { show(); location.hash = '#/settings/account'; });
+    $('#w_signin')?.addEventListener('click', () => { show(); try { sessionStorage.setItem('sim_autoconnect', '1'); } catch {} location.hash = '#/settings/drive'; });
     $('#w_skip')?.addEventListener('click', () => finish(false));
     $('#w_back')?.addEventListener('click', () => { read(k); step = Math.max(ME.testMode ? 1 : 0, step - 1); draw(); });
     $('#w_go')?.addEventListener('click', () => finish(false));
@@ -2110,7 +2109,7 @@ function gettingStarted(s) {
     [!!SETTINGS.shop_logo, 'Add your logo (optional)', '#/settings/shop'],
     [s.counts.invoices > 0, 'Make your first repair order', 'tour'],
     ...(flatServices().length || STANDALONE() ? [[flatServices().length > 0, 'Save your common flat-rate jobs (optional)', '#/settings/services']] : []),
-    ...(ME.testMode ? [] : [[!!ME.cloud?.signedIn, 'Turn on online sync so all your devices match', '#/settings/account']]),
+    ...(ME.testMode ? [] : [[!!ME.gsync?.connected, 'Sign in with Google to sync and back up', '#/settings/drive']]),
     ...(PHONE() ? [] : [[!!SETTINGS.smtp_host, 'Set up email so you can send invoices', '#/settings/messages']])
   ];
   const done = steps.filter(x => x[0]).length;
@@ -2178,129 +2177,6 @@ function showTestBanner() {
   document.documentElement.classList.add('is-test');
 }
 
-/* ---------------- account & online sync ---------------- */
-const FIRESTORE_RULES = `rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    match /shops/{uid}/{document=**} {
-      allow read, write: if request.auth != null && request.auth.uid == uid;
-    }
-  }
-}`;
-const CLOUD_STATE = {
-  idle: ['paid', 'Up to date'], syncing: ['approved', 'Syncing…'], offline: ['estimate', 'Offline'], error: ['unpaid', 'Needs attention']
-};
-function cloudSetupHtml(c) {
-  return `<section class="card pad stack" style="gap:12px">
-      <h2 class="set-h">${c.configured ? 'Firebase project' : 'Step 1 — Connect your free Firebase project'}</h2>
-      ${c.configured ? `<div class="hint">Connected to <strong>${esc(c.projectId)}</strong>${c.builtIn ? ' (built into this app)' : ''}.</div>` : `<div class="hint">Your invoices are stored in your own Google Firebase project, so only you can see them. This is a one-time setup on the first device and takes about 10 minutes. The free plan is plenty for one shop.</div>`}
-      <details class="more" ${c.configured ? '' : 'open'}><summary>${c.configured ? 'Use a different Firebase project' : 'How to set up Firebase'}</summary>
-        <ol class="setup-steps small">
-          <li>On a computer, go to <strong>console.firebase.google.com</strong> and sign in with a Google account. Click <strong>Create a project</strong>, name it (for example “AD Auto Care”) and finish. Google Analytics isn’t needed.</li>
-          <li>In the menu on the left open <strong>Security → Authentication</strong> and click <strong>Get started</strong>. Under <strong>Sign-in method</strong>, pick <strong>Email/Password</strong>, switch on the first option and click <strong>Save</strong>.</li>
-          <li>Open <strong>Databases &amp; Storage → Firestore</strong> and click <strong>Create database</strong>. Pick a location close to you (for Alberta, a <em>northamerica</em> one), then <strong>Start in production mode</strong>.</li>
-          <li>In Firestore, open the <strong>Rules</strong> tab, replace everything with the rules below and click <strong>Publish</strong>. They make sure each shop account can only see its own invoices.
-            <pre class="addr" id="rulesTxt" style="white-space:pre;overflow:auto;margin-top:6px;font-size:12px">${esc(FIRESTORE_RULES)}</pre>
-            <button class="btn sm" type="button" id="copyRules">Copy the rules</button></li>
-          <li>Click the gear icon → <strong>Project settings</strong>. Copy the <strong>Project ID</strong> and the <strong>Web API key</strong> into the boxes below. (If it says there’s no Web API key yet, click the <strong>&lt;/&gt;</strong> button on that page to add a web app with any name, then look again.)</li>
-        </ol>
-        <form class="stack" id="cfgF" style="gap:12px;margin-top:12px">
-          <div class="grid2" style="gap:12px">
-            <div class="field"><label for="c_key">Web API key</label><input class="input" id="c_key" name="apiKey" autocomplete="off" spellcheck="false" placeholder="AIza…"></div>
-            <div class="field"><label for="c_proj">Project ID</label><input class="input" id="c_proj" name="projectId" autocomplete="off" spellcheck="false" placeholder="ad-auto-care" value="${esc(c.builtIn ? '' : c.projectId || '')}"></div>
-          </div>
-          <div><button class="btn primary">Connect</button></div>
-          <div class="hint">On your other computers and phones, enter the same two values, then just sign in.</div>
-        </form>
-      </details>
-    </section>`;
-}
-async function setAccount() {
-  const c = await api('/cloud/status');
-  if (c.testMode) {
-    view.innerHTML = setPage('Account &amp; online sync', '', `<div class="banner">Online sync is off while test mode is on, so practice data never reaches your real account. Turn test mode off to sign in.</div>`);
-    return;
-  }
-  const signedIn = c.signedIn;
-  const pill = CLOUD_STATE[c.state] || CLOUD_STATE.idle;
-  view.innerHTML = setPage('Account &amp; online sync', signedIn
-    ? 'Every computer and phone signed in to this account keeps a complete copy of your invoices, customers and photos. Changes are shared over the internet within a few seconds, and each device still works with no internet.'
-    : 'Create one account for your shop, then sign in on each computer and phone. They all keep a complete copy and stay in step over the internet, so each one is also a backup of the others.', `
-    ${signedIn ? `<section class="card pad stack" style="gap:12px">
-      <div class="li-top" style="gap:10px"><h2 class="set-h" style="min-width:0;overflow-wrap:anywhere">Signed in as ${esc(c.login)}</h2><span class="pill ${pill[0]}" id="cState" style="flex-shrink:0">${pill[1]}</span></div>
-      <div class="small" style="display:grid;grid-template-columns:auto 1fr;gap:6px 16px">
-        <span class="muted">Last synced</span><span>${esc(ago(c.last_ok))}</span>
-        <span class="muted">Waiting to send</span><span>${c.pending ? `${c.pending} change${c.pending === 1 ? '' : 's'}` : 'Nothing — all sent'}</span>
-      </div>
-      ${c.last_error ? `<div class="banner">${esc(c.last_error)}</div>` : ''}
-      <div class="row" style="gap:10px"><button class="btn primary" id="cSync">Sync now</button><button class="btn" id="cOut">Sign out</button></div>
-    </section>` : c.configured ? `<section class="card pad stack" style="gap:14px">
-      <div class="seg" role="tablist" id="cTabs"><button type="button" class="on" data-tab="in">Sign in</button><button type="button" data-tab="new">Create the shop account</button></div>
-      <form class="stack" id="authF" style="gap:12px" autocomplete="on">
-        <div class="hint" id="authHint">Use the username or email you made on your first device.</div>
-        <div class="field"><label for="c_login">Username or email</label><input class="input" id="c_login" name="login" autocomplete="username" autocapitalize="none" spellcheck="false" required></div>
-        <div class="field"><label for="c_pw">Password</label><input class="input" id="c_pw" name="password" type="password" autocomplete="current-password" required minlength="8"></div>
-        <div class="field" id="c_pw2F" hidden><label for="c_pw2">Type the password again</label><input class="input" id="c_pw2" type="password" autocomplete="new-password"></div>
-        <label class="check small"><input type="checkbox" id="c_show"> Show password</label>
-        <div id="authErr" class="small" style="color:var(--bad)" role="alert"></div>
-        <div class="row" style="gap:10px;align-items:center"><button class="btn primary" id="authGo">Sign in</button><button type="button" class="btn sm" id="cForgot">Forgot password?</button></div>
-      </form>
-    </section>` : ''}
-    ${cloudSetupHtml(c)}
-    <div class="hint">Your password is never stored on this device; it stays signed in with a secure token until you sign out. Signing out keeps everything on this device.</div>`);
-
-  $('#copyRules')?.addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(FIRESTORE_RULES); toast('Rules copied'); }
-    catch { const r = document.createRange(); r.selectNodeContents($('#rulesTxt')); getSelection().removeAllRanges(); getSelection().addRange(r); toast('Rules selected — copy them'); }
-  });
-  $('#cfgF')?.addEventListener('submit', async e => {
-    e.preventDefault();
-    try { await api('/cloud/configure', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) }); toast('Firebase project connected'); router(); }
-    catch (err) { toast(err.message); }
-  });
-  let mode = 'in';
-  const setMode = m => {
-    mode = m;
-    $$('#cTabs [data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === m));
-    $('#c_pw2F').hidden = m !== 'new';
-    $('#c_pw').autocomplete = m === 'new' ? 'new-password' : 'current-password';
-    $('#authGo').textContent = m === 'new' ? 'Create account' : 'Sign in';
-    $('#cForgot').hidden = m === 'new';
-    $('#authHint').innerHTML = m === 'new'
-      ? 'Do this once, on the device that has your invoices. Use an email if you can — then you can reset the password if you forget it. Passwords need at least 8 characters.'
-      : 'Use the username or email you made on your first device.';
-    $('#authErr').textContent = '';
-  };
-  $$('#cTabs [data-tab]').forEach(b => b.addEventListener('click', () => setMode(b.dataset.tab)));
-  $('#c_show')?.addEventListener('change', e => { $('#c_pw').type = $('#c_pw2').type = e.target.checked ? 'text' : 'password'; });
-  $('#authF')?.addEventListener('submit', async e => {
-    e.preventDefault();
-    const login = $('#c_login').value.trim(), password = $('#c_pw').value;
-    if (mode === 'new' && password !== $('#c_pw2').value) { $('#authErr').textContent = 'The two passwords don’t match.'; return; }
-    const btn = $('#authGo'); btn.disabled = true; btn.textContent = mode === 'new' ? 'Creating and uploading…' : 'Signing in and downloading…';
-    try {
-      const r = await api(mode === 'new' ? '/cloud/signup' : '/cloud/signin', { method: 'POST', body: { login, password } });
-      toast(r.sync?.ok === false ? `Signed in. ${r.sync.error}` : mode === 'new' ? 'Account created — your invoices are online' : 'Signed in — everything is up to date');
-      ME = await api('/me'); await loadSettings(); router();
-    } catch (err) { btn.disabled = false; setMode(mode); $('#authErr').textContent = err.message; }
-  });
-  $('#cForgot')?.addEventListener('click', async () => {
-    const login = $('#c_login').value.trim();
-    if (!login) { $('#authErr').textContent = 'Type your email first, then tap “Forgot password?”.'; return; }
-    try { const r = await api('/cloud/reset', { method: 'POST', body: { login } }); toast(r.message); $('#authErr').textContent = ''; }
-    catch (err) { $('#authErr').textContent = err.message; }
-  });
-  $('#cSync')?.addEventListener('click', async e => {
-    e.target.disabled = true; e.target.textContent = 'Syncing…'; $('#cState').className = 'pill approved'; $('#cState').textContent = 'Syncing…';
-    const r = await api('/cloud/sync', { method: 'POST' });
-    toast(r.ok ? 'Everything is up to date' : r.error); ME = await api('/me'); await loadSettings(); router();
-  });
-  $('#cOut')?.addEventListener('click', async () => {
-    if (!confirm('Sign out of the shop account on this device? Everything stays on this device, but it stops getting changes from your other devices until you sign in again.')) return;
-    await api('/cloud/signout', { method: 'POST' }); ME = await api('/me'); await loadSettings(); toast('Signed out'); router();
-  });
-}
-
 function ago(iso) {
   if (!iso) return 'never';
   const s = Math.round((Date.now() - new Date(iso)) / 1000);
@@ -2326,61 +2202,74 @@ window.__invoicePdfHtml = async id => {
 };
 
 let drivePoll = null;
+const SYNCED = () => !!(ME.gsync?.connected && ME.gsync?.on);
 function driveSetupHtml(d) {
-  return `<details class="more" ${d.configured ? '' : 'open'}><summary>${d.configured ? 'Google Cloud setup (Client ID)' : 'How to set up Google Drive access'}</summary>
-    <ol class="setup-steps small">
-      <li>On a computer, go to <strong>console.cloud.google.com</strong> and pick your shop’s project at the top (your Firebase project works, or make a new one).</li>
+  return `<details class="more" ${d.configured ? '' : 'open'}><summary>${d.configured ? 'For the app’s owner: Google Client ID' : 'One-time setup for the app’s owner'}</summary>
+    <p class="hint" style="margin:8px 0 0">${d.builtIn ? 'This app already has its Google Client ID built in, so there’s nothing to set up here.' : 'This is done once by whoever publishes the app — not by each shop. If someone gave you this app, ask them for a version with Google sign-in built in.'}</p>
+    ${d.builtIn ? '' : `<ol class="setup-steps small">
+      <li>On a computer, go to <strong>console.cloud.google.com</strong> and create a project (any name).</li>
       <li>Open <strong>APIs &amp; Services → Library</strong>, search for <strong>Google Drive API</strong> and click <strong>Enable</strong>.</li>
-      <li>Open <strong>Google Auth Platform</strong> and click <strong>Get started</strong>. Give the app a name (like “AD Auto Care Invoices”), pick your email, choose <strong>External</strong>, and finish.</li>
-      <li>In <strong>Audience</strong>, click <strong>Publish app</strong> so access doesn’t expire after 7 days. (The app only asks to see the files it makes itself, so Google doesn’t need to review it.)</li>
-      <li>In <strong>Clients</strong>, click <strong>Create client</strong>, choose <strong>Desktop app</strong> (on Android too), name it and click <strong>Create</strong>. Copy the <strong>Client ID</strong> and <strong>Client secret</strong> into the boxes below. Copy the secret straight away: Google only shows it once.</li>
-    </ol>
-    <form class="stack" id="gcfgF" style="gap:12px;margin-top:12px">
+      <li>Open <strong>Google Auth Platform</strong> and click <strong>Get started</strong>: give the app a name (like “Shop Invoice Manager”), pick your email, choose <strong>External</strong>, and finish. Then under <strong>Audience</strong>, click <strong>Publish app</strong>.</li>
+      <li>In <strong>Clients</strong>, click <strong>Create client</strong>, choose <strong>Desktop app</strong>, and click <strong>Create</strong>. Copy the <strong>Client ID</strong> and <strong>Client secret</strong> straight away (Google shows the secret only once).</li>
+      <li>Paste them below — or better, add them to the app’s GitHub repository as the secrets <strong>GOOGLE_CLIENT_ID</strong> and <strong>GOOGLE_CLIENT_SECRET</strong>, so every copy of the app has them built in.</li>
+    </ol>`}
+    <form class="stack" id="gcfgF" style="gap:12px;margin-top:12px" ${d.builtIn ? 'hidden' : ''}>
       <div class="grid2" style="gap:12px">
         <div class="field"><label for="g_id">Client ID</label><input class="input" id="g_id" name="clientId" autocomplete="off" spellcheck="false" placeholder="…apps.googleusercontent.com" value="${esc(d.clientId || '')}"></div>
         <div class="field"><label for="g_secret">Client secret</label><input class="input" id="g_secret" name="clientSecret" type="password" autocomplete="off" spellcheck="false" placeholder="${d.hasSecret ? 'Saved — type to change' : 'GOCSPX-…'}"></div>
       </div>
       <div><button class="btn ${d.configured ? '' : 'primary'}">Save</button></div>
-      <div class="hint">Use the same Client ID and secret on every computer and phone.</div>
     </form></details>`;
 }
+const G_LOGO = '<svg viewBox="0 0 48 48" width="20" height="20" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>';
 async function setDrive() {
   clearInterval(drivePoll);
   const d = await api('/drive/status');
   const fmtSize = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
-  if (d.testMode) { view.innerHTML = setPage('Google Drive', '', '<div class="banner">Google Drive is off while test mode is on, so practice data never reaches your Drive.</div>'); return; }
-  if (!d.available) { view.innerHTML = setPage('Google Drive', '', '<div class="card pad">Google Drive works in the Windows app and the Android app.</div>'); return; }
-  const intro = 'Keep a backup of everything in your Google Drive every day, and save each finished invoice there as a PDF. The app can only see the files and folders it makes, never the rest of your Drive.';
+  if (d.testMode) { view.innerHTML = setPage('Google account', '', '<div class="banner">Google sign-in is off while test mode is on, so practice data never reaches your Google account.</div>'); return; }
+  if (!d.available) { view.innerHTML = setPage('Google account', '', '<div class="card pad">Signing in with Google works in the Windows app and the Android app.</div>'); return; }
+  const intro = d.connected ? '' : 'Sign in with the shop’s Google account (like your Gmail) on each computer and phone. That’s all it takes.';
   let body;
   if (!d.connected) {
-    body = `<section class="card pad stack" style="gap:12px">
-      <h2 class="set-h">${d.configured ? 'Connect your Google Drive' : 'Step 1 — Set up Google Drive access'}</h2>
-      ${d.connecting ? `<div class="banner">Waiting for you to approve in the browser… When Google says it’s done, come back here.</div>
-        <div class="row" style="gap:10px"><a class="btn" href="${esc(d.connectUrl)}" target="_blank" rel="noopener" id="gAgain">Open the Google page again</a><button class="btn" id="gCancel">Cancel</button></div>`
-      : d.configured ? `<div class="hint">Your browser opens Google’s page. Sign in with the shop’s Google account and allow access, then come back here.</div>
-        <div><button class="btn primary" id="gConnect">Connect Google Drive</button></div>` : `<div class="hint">A one-time setup in Google Cloud, about 5 minutes. After that, each device just taps <strong>Connect</strong>.</div>`}
+    body = `<section class="card pad stack" style="gap:16px">
+      <ul class="g-benefits">
+        <li><strong>Every device stays the same</strong><span>The computer and your phone each keep every invoice, customer and photo, and share changes automatically.</span></li>
+        <li><strong>A backup every day</strong><span>Saved in your Google Drive. A lost phone or broken computer doesn’t mean lost invoices.</span></li>
+        <li><strong>Invoice PDFs in your Drive</strong><span>Each finished invoice saved as a PDF, filed by month (optional).</span></li>
+      </ul>
+      ${d.connecting ? `<div class="banner">Finish signing in on Google’s page in your browser, then come back here.</div>
+        <div class="row" style="gap:10px"><a class="btn" href="${esc(d.connectUrl)}" target="_blank" rel="noopener" id="gAgain">Open Google’s page again</a><button class="btn" id="gCancel">Cancel</button></div>`
+      : d.configured ? `<div><button class="btn g-btn lg" id="gConnect">${G_LOGO}Sign in with Google</button></div>
+        <div class="hint">Your invoices go only to your own Google Drive. The app can see just the files it makes — never your email or anything else in your Drive.</div>`
+      : `<div class="banner warn">Google sign-in isn’t set up in this copy of the app yet. The app’s owner does this once (below).</div>`}
       ${d.error ? `<div class="banner">${esc(d.error)}</div>` : ''}
     </section>
     <section class="card pad stack" style="gap:12px">${driveSetupHtml(d)}</section>`;
   } else {
-    const b = d.backup, p = d.pdf;
+    const b = d.backup, p = d.pdf, y = d.sync;
+    const yPill = y.state === 'syncing' ? ['approved', 'Syncing…'] : y.state === 'offline' ? ['estimate', 'Offline'] : y.last_error ? ['unpaid', 'Needs attention'] : ['paid', 'Up to date'];
     body = `<section class="card pad stack" style="gap:12px">
-      <div class="li-top" style="gap:10px"><h2 class="set-h" style="min-width:0;overflow-wrap:anywhere">Connected to ${esc(d.email || 'Google Drive')}</h2><span class="pill paid" style="flex-shrink:0">Connected</span></div>
-      <div class="hint">Files go in the <strong>Shop Invoice Manager</strong> folder in your Drive.</div>
-      <div><button class="btn" id="gOff">Disconnect</button></div>
+      <div class="li-top" style="gap:10px"><div class="who" style="min-width:0"><span class="avatar" aria-hidden="true">${G_LOGO}</span><div style="min-width:0"><div class="label">Signed in with Google</div><strong style="overflow-wrap:anywhere">${esc(d.email || 'Google account')}</strong></div></div><button class="btn sm" id="gOff">Sign out</button></div>
+    </section>
+    <section class="card pad stack" style="gap:12px">
+      <div class="li-top"><h2 class="set-h">Sync ${tip('Every computer and phone signed in with this Google account keeps a full copy and shares changes through your Google Drive. If two people change the same thing, the newest change wins.')}</h2>${y.on ? `<span class="pill ${yPill[0]}" id="ySt">${yPill[1]}</span>` : ''}</div>
+      <label class="check"><input type="checkbox" id="gSync" ${y.on ? 'checked' : ''}> Keep this ${PHONE() ? 'phone' : 'computer'} in sync with your other devices</label>
+      ${y.on ? `<div class="small" style="display:grid;grid-template-columns:auto 1fr;gap:6px 16px"><span class="muted">Last synced</span><span>${y.last_ok ? esc(ago(y.last_ok)) : 'Not yet'}</span><span class="muted">Waiting to send</span><span>${y.pending ? `${y.pending} change${y.pending === 1 ? '' : 's'}` : 'Nothing — all sent'}</span></div>
+      ${y.last_error ? `<div class="banner">${esc(y.last_error)}</div>` : ''}
+      <div><button class="btn primary" id="ySync">Sync now</button></div>` : ''}
     </section>
     <section class="card pad stack" style="gap:12px">
       <div class="li-top"><h2 class="set-h">Daily backup</h2>${b.error ? '<span class="pill unpaid">Needs attention</span>' : b.last ? '<span class="pill paid">Backed up</span>' : ''}</div>
       <label class="check"><input type="checkbox" id="gBk" ${b.on ? 'checked' : ''}> Back up everything to Google Drive once a day</label>
       <div class="small" style="display:grid;grid-template-columns:auto 1fr;gap:6px 16px"><span class="muted">Last backup</span><span>${b.last ? esc(ago(b.last)) : 'Not yet'}</span><span class="muted">Folder</span><span>Shop Invoice Manager › Backups (newest 30 kept)</span></div>
       ${b.error ? `<div class="banner">${esc(b.error)}</div>` : ''}
-      <div class="row" style="gap:10px"><button class="btn primary" id="gBkNow">${b.running ? 'Backing up…' : 'Back up now'}</button><button class="btn" id="gList">Restore from Google Drive…</button></div>
+      <div class="row" style="gap:10px"><button class="btn" id="gBkNow">${b.running ? 'Backing up…' : 'Back up now'}</button><button class="btn" id="gList">Restore from Google Drive…</button></div>
       <div id="gBackups"></div>
     </section>
     <section class="card pad stack" style="gap:12px">
       <div class="li-top"><h2 class="set-h">Invoice PDFs</h2>${p.error ? '<span class="pill unpaid">Needs attention</span>' : ''}</div>
       ${p.available ? `<label class="check"><input type="checkbox" id="gPdf" ${p.on ? 'checked' : ''}> Save each finished invoice to Google Drive as a PDF</label>
-      <div class="hint">Folder: Shop Invoice Manager › Invoices › one folder per month. If an invoice changes later (a payment, a fix), its PDF is updated. If online sync is on, only one copy is saved, whichever device gets there first.</div>
+      <div class="hint">Folder: Shop Invoice Manager › Invoices › one folder per month. If an invoice changes later (a payment, a fix), its PDF is updated. With sync on, only one copy is saved, whichever device gets there first.</div>
       ${p.on ? `<div class="small" style="display:grid;grid-template-columns:auto 1fr;gap:6px 16px"><span class="muted">Saved</span><span>${p.saved} invoice${p.saved === 1 ? '' : 's'}</span><span class="muted">Waiting</span><span id="gWait">${p.waiting ? p.waiting + (p.running ? ' — saving now…' : '') : 'Nothing — all saved'}</span></div>
         ${p.error ? `<div class="banner">${esc(p.error)}</div>` : ''}
         <div class="row" style="gap:10px"><button class="btn" id="gPdfNow">Save now</button><button class="btn" id="gPast">Also save past invoices</button></div>` : ''}`
@@ -2388,7 +2277,7 @@ async function setDrive() {
     </section>
     <section class="card pad stack" style="gap:12px">${driveSetupHtml(d)}</section>`;
   }
-  view.innerHTML = setPage('Google Drive', intro, body);
+  view.innerHTML = setPage('Google account', intro, body);
 
   const refresh = () => { if (/#\/settings\/drive/.test(location.hash)) setDrive(); };
   $('#gcfgF')?.addEventListener('submit', async e => {
@@ -2405,8 +2294,13 @@ async function setDrive() {
   });
   $('#gCancel')?.addEventListener('click', async () => { await api('/drive/disconnect', { method: 'POST' }); refresh(); });
   $('#gOff')?.addEventListener('click', async () => {
-    if (!confirm('Disconnect Google Drive on this device? Files already in your Drive stay there.')) return;
-    await api('/drive/disconnect', { method: 'POST' }); toast('Google Drive disconnected'); refresh();
+    if (!confirm('Sign out of Google on this device? Everything stays on this device and in your Google Drive, but this device stops syncing and backing up.')) return;
+    await api('/drive/disconnect', { method: 'POST' }); ME = await api('/me'); await loadSettings(); toast('Signed out of Google'); refresh();
+  });
+  $('#gSync')?.addEventListener('change', async e => { await api('/drive/options', { method: 'POST', body: { sync: e.target.checked } }); ME = await api('/me'); toast(e.target.checked ? 'Sync is on' : 'Sync is off on this device'); refresh(); });
+  $('#ySync')?.addEventListener('click', async e => {
+    e.target.disabled = true; e.target.textContent = 'Syncing…'; const st = $('#ySt'); if (st) { st.className = 'pill approved'; st.textContent = 'Syncing…'; }
+    const r = await api('/drive/sync', { method: 'POST' }); toast(r.ok ? 'Everything is up to date' : r.error); ME = await api('/me'); await loadSettings(); refresh();
   });
   $('#gBk')?.addEventListener('change', async e => { await api('/drive/options', { method: 'POST', body: { backup: e.target.checked } }); toast(e.target.checked ? 'Daily backups on' : 'Daily backups off'); });
   $('#gBkNow')?.addEventListener('click', async e => {
@@ -2439,11 +2333,23 @@ async function setDrive() {
     await api('/drive/options', { method: 'POST', body: { pastInvoices: true } }); toast('Saving past invoices in the background'); refresh();
   });
   // While waiting for Google, or while PDFs are going up, keep this page current.
+  // Came here from "Sign in with Google" on the welcome screen: start straight away.
+  let auto = false; try { auto = sessionStorage.getItem('sim_autoconnect') === '1'; sessionStorage.removeItem('sim_autoconnect'); } catch {}
+  if (auto && !d.connected && !d.connecting && d.configured) { JOINING = true; $('#gConnect')?.click(); return; }
   if (d.connecting || (d.connected && d.pdf.on && d.pdf.waiting)) drivePoll = setInterval(async () => {
     if (!/#\/settings\/drive/.test(location.hash)) return clearInterval(drivePoll);
     const n = await api('/drive/status').catch(() => null);
     if (!n) return;
-    if (n.connected !== d.connected || n.error !== d.error || (d.connecting && !n.connecting)) { clearInterval(drivePoll); if (n.connected) toast('Google Drive connected'); setDrive(); return; }
+    if (n.connected !== d.connected || n.error !== d.error || (d.connecting && !n.connecting)) {
+      clearInterval(drivePoll);
+      if (n.connected) {
+        toast('Signed in — bringing everything over…');
+        ME = await api('/me'); await loadSettings();
+        // Signed in from the welcome screen: the shop's details have arrived, so go straight to Home.
+        if (JOINING && SETTINGS.setup_done === '1') { JOINING = false; location.hash = '#/'; return; }
+      }
+      setDrive(); return;
+    }
     const w = $('#gWait'); if (w) w.textContent = n.pdf.waiting ? n.pdf.waiting + (n.pdf.running ? ' — saving now…' : '') : 'Nothing — all saved';
     if (!n.pdf.waiting && !n.connecting) { clearInterval(drivePoll); setDrive(); }
   }, 2000);
@@ -2474,9 +2380,9 @@ async function loadSettings() {
   $('#brandName').textContent = SETTINGS.shop_name || 'Shop';
   document.title = (SETTINGS.shop_name || 'Shop') + ' · Invoices';
   $('#serverCard').innerHTML = ME.local
-    ? (ME.cloud?.signedIn
-      ? `<div><span class="dot" style="background:${ME.cloud.last_error ? '#FBBF24' : '#4ADE80'}"></span><b>${ME.cloud.state === 'offline' ? 'Offline' : ME.cloud.last_error ? 'Sync needs attention' : 'Synced online'}</b></div><div>${ME.cloud.state === 'offline' ? 'Changes will send when back online' : ME.cloud.last_error ? 'Tap below for details' : esc(ago(ME.cloud.last_ok))}</div><div><a href="#/settings/account" style="color:#FDBA74">Account &amp; sync</a></div>`
-      : `<div><span class="dot" style="background:#9CA3AF"></span><b>On this ${PHONE() ? 'phone' : 'computer'} only</b></div><div>Online sync is off</div><div><a href="#/settings/account" style="color:#FDBA74">Turn on online sync</a></div>`)
+    ? (SYNCED()
+      ? `<div><span class="dot" style="background:${ME.gsync.last_error && ME.gsync.state !== 'offline' ? '#FBBF24' : ME.gsync.state === 'offline' ? '#9CA3AF' : '#22C55E'}"></span><b>${ME.gsync.state === 'offline' ? 'Offline' : ME.gsync.last_error ? 'Sync needs attention' : 'Synced with Google'}</b></div><div>${ME.gsync.state === 'offline' ? 'Changes send when you’re back online' : ME.gsync.last_error ? 'Tap below for details' : esc(ago(ME.gsync.last_ok))}</div><div><a href="#/settings/drive">Google account</a></div>`
+      : `<div><span class="dot" style="background:#9CA3AF"></span><b>On this ${PHONE() ? 'phone' : 'computer'} only</b></div><div>${ME.gsync?.connected ? 'Sync is off' : 'Not signed in to Google'}</div><div><a href="#/settings/drive">${ME.gsync?.connected ? 'Turn on sync' : 'Sign in with Google'}</a></div>`)
     : `<div><span class="dot"></span><b>Connected to shop</b></div><div>${ME.canEdit ? 'Can edit' : 'View-only'}</div>`;
   if (!$('#sidebar .theme-switch')) $('#serverCard').insertAdjacentHTML('afterend', themePicker('theme-switch'));
   applyTheme();

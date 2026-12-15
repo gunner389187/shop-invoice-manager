@@ -204,7 +204,7 @@ async function openDatabase(dataDir, opts = {}) {
       const d = new SQL.Database(db.export());
       try {
         // Backups that leave the device carry no sign-in tokens: restoring one asks you to sign in again.
-        if (strip) d.run("DELETE FROM settings WHERE key IN ('google_refresh','cloud_refresh')");
+        if (strip) d.run("DELETE FROM settings WHERE key IN ('google_refresh','cloud_refresh','gsync_seen','gsync_pending')");
         d.run('CREATE TABLE IF NOT EXISTS backup_files (path TEXT PRIMARY KEY, data BLOB)');
         const st = d.prepare('INSERT OR REPLACE INTO backup_files (path, data) VALUES (?, ?)');
         for (const f of files) st.run([f.path, f.bytes]);
@@ -226,11 +226,11 @@ async function openDatabase(dataDir, opts = {}) {
         }
         if (keep) {
           // This device stays itself after a restore: its own ID, Google Drive and online-sync sign-in, and a fresh
-          // start for online sync (it re-reads the account, and doesn't re-send what the backup already held).
+          // start for Google sync (it re-reads Drive, and doesn't re-send what the backup already held).
           const put = d.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
           for (const [k, v] of Object.entries(keep)) put.run([k, v == null ? '' : String(v)]);
           put.free();
-          try { d.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('cloud_last_pushed', (SELECT n FROM sync_seq))"); } catch {}
+          try { d.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('gsync_last_pushed', (SELECT n FROM sync_seq))"); } catch {}
         }
         return { clean: d.export(), files };
       } catch { throw Object.assign(new Error('That file isn’t a Shop Invoice Manager backup.'), { status: 400 }); } finally { d.close(); }

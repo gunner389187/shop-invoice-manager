@@ -30,15 +30,12 @@ jobs:
           node-version: 20
           cache: npm
 
-      - name: Built-in online sync and Google Drive details (optional)
+      - name: Built-in Google sign-in details (optional)
         # Repository secrets (Settings → Secrets and variables → Actions), all optional:
-        #   CLOUD_API_KEY + CLOUD_PROJECT_ID          → devices only need the shop account's username and password
-        #   GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET   → devices only need to tap "Connect Google Drive"
+        #   GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET   → every device only taps "Sign in with Google"
         # Without them, each device asks once. A cloud-config.json committed to the repo works too.
         shell: bash
         env:
-          CLOUD_API_KEY: ${{ secrets.CLOUD_API_KEY }}
-          CLOUD_PROJECT_ID: ${{ secrets.CLOUD_PROJECT_ID }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
         run: |
@@ -46,10 +43,9 @@ jobs:
             const fs = require('fs'); let c = {};
             try { c = JSON.parse(fs.readFileSync('cloud-config.json', 'utf8')); } catch {}
             const e = process.env;
-            if (e.CLOUD_API_KEY && e.CLOUD_PROJECT_ID) Object.assign(c, { apiKey: e.CLOUD_API_KEY, projectId: e.CLOUD_PROJECT_ID });
             if (e.GOOGLE_CLIENT_ID) Object.assign(c, { googleClientId: e.GOOGLE_CLIENT_ID, googleClientSecret: e.GOOGLE_CLIENT_SECRET || '' });
             fs.writeFileSync('cloud-config.json', JSON.stringify(c));
-            console.log('Built in:', [c.apiKey && 'online sync (' + c.projectId + ')', c.googleClientId && 'Google Drive'].filter(Boolean).join(', ') || 'nothing (each device asks once)');
+            console.log(c.googleClientId ? 'Google sign-in built in' : 'No built-in Google sign-in (the app shows the owner setup steps)');
           "
 
       - name: Build the app page for Android

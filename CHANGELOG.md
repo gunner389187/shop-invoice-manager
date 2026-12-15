@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.1.0 — Sign in with Google
+
+**One sign-in does everything.** Sync, daily backups and invoice PDFs all run through the shop's own Google account and Google Drive. On every computer and phone, tap **Sign in with Google**, choose the shop's account and tap Allow. There are no usernames or passwords to make up, and no Firebase project to create.
+- **Sync through Google Drive.** Each device keeps a full copy and shares its changes as small files in *Shop Invoice Manager › Sync*. The same rules as before apply: the newest change wins, invoice-number clashes are settled the same way on every device, and deletions and photos sync too. Every so often one device writes a summary and tidies old change files away.
+- **A new device joins in one tap.** On the first screen, *Sign in with Google* brings over the shop's details and every invoice, then opens Home.
+- **One Settings page.** *Settings → Google account* shows who's signed in, sync status (with *Sync now* and an on/off switch for this device), daily backups and invoice PDFs.
+- **Private by design.** The shop's data lives only on its devices and in its own Google Drive. The app can only see the files it makes there.
+- **Firebase removed.** The username and password shop account, and the Firebase setup, are gone.
+
+Tested with three devices on one Google account: edits both ways, deletes, payments, offline changes, an invoice-number clash, the newest change winning, prices, photos, token renewal, Google hiccups, the tidy-up, a device joining afterwards, restoring a backup, and a 5,000-invoice shop copied to a new device with every total matching. An idle sync makes 3 small requests and uploads nothing.
+
 ## 2.0.0 — a new look, made for beginners
 
 **A new design for both apps.** Every screen has been redone: warmer colours, bigger buttons and text, light and dark modes, and layouts made for each screen size.

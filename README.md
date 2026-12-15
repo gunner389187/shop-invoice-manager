@@ -27,10 +27,9 @@ It runs on the shop computer, so there's no monthly fee and no internet needed. 
 | ✉️ **Email or text invoices** | Send a PDF invoice by email, or a text with the total. |
 | 🔔 **Remind customers about service** | The app sees who's due for an oil change or other service and lists them for you. |
 | 🎨 **Professional PDFs** | Eight invoice styles with your logo. |
-| ☁️ **Online sync with a shop account** | Sign in on every computer and phone with one username and password. Each one keeps a full copy and stays in step over the internet, through your own free Google Firebase project. |
-| 📁 **Google Drive** | A backup of everything in your Drive every day, and every finished invoice saved there as a PDF, filed by month. Restore on any device. |
-| 📱 **Android app** | For the business phone, like a Samsung Galaxy S23. It keeps a full copy of every invoice, syncs online with your other devices, and texts or emails invoices from the business number. |
-| 💾 **Your data stays yours** | Everything is stored on your own devices and in your own Firebase project, with an automatic backup every day. |
+| 🔐 **Sign in with Google** | One tap on each computer and phone with the shop's Google account (Gmail works). Every device keeps a full copy and stays in step through the shop's own Google Drive, with a backup there every day and, if you like, a PDF of every invoice. |
+| 📱 **Android app** | For the business phone, like a Samsung Galaxy S23. It keeps a full copy of every invoice, syncs with your other devices through Google, and texts or emails invoices from the business number. |
+| 💾 **Your data stays yours** | Everything is stored on your own devices and in your own Google Drive. Nobody else, including the app's publisher, ever holds your records. |
 | 🧪 **Test mode** | Practise on made-up customers and invoices without touching real records. |
 
 ---
@@ -84,15 +83,15 @@ Pick a style for every invoice, or switch styles for a single invoice when you p
 
 ---
 
-## Online sync
+## Sign in with Google
 
-Create one **shop account**, then sign in on the Windows app, the Android app and any other computer. Each device keeps a complete copy of every invoice, customer, vehicle and photo, so it still works with no signal. Changes are shared over the internet within seconds.
+Tap **Sign in with Google** on each computer and phone, using the shop's Google account. That one step gives you:
 
-Your records live in your **own free Google Firebase project**, which takes about 10 minutes to set up once. Step-by-step instructions are in **[CLOUD-SETUP.md](CLOUD-SETUP.md)**, and the app shows the same steps under *Settings → Account & online sync*.
+- **Sync:** every device keeps a complete copy and they share changes through your Google Drive, usually within a minute. Each device still works with no internet.
+- **A daily backup** in your Drive, which you can restore on any device, including a new phone.
+- **Invoice PDFs** in your Drive, filed by month (optional).
 
-## Google Drive
-
-Connect the shop's Google account under *Settings → Google Drive*. The app saves a **backup of everything every day**, keeping the newest 30, and can save **a PDF of every finished invoice** into a folder per month. Any device can restore a backup. The app can only see the files it makes, never the rest of your Drive. Setup takes about 5 minutes once: see **[DRIVE-SETUP.md](DRIVE-SETUP.md)**.
+The app can only see the files it makes in your Drive, never your email or anything else. Setup is in **[GOOGLE-SETUP.md](GOOGLE-SETUP.md)**. Shops only sign in; the app's owner creates a Google Client ID once and builds it into the app.
 
 ## On your phone
 
@@ -185,8 +184,7 @@ GitHub builds the **Android APK** automatically (see `.github/workflows/android.
 - Plain HTML, CSS and JavaScript in `public/`. The desktop window and phones load the same pages.
 - The **phone version** is the same server code bundled with esbuild into a single HTML file, with data stored in IndexedDB.
 - The **Android app** loads that page from inside the APK and adds a small JavaScript bridge (`window.AndroidApp`) for things a web page can't do on its own.
-- **Online sync** uses the Firebase REST APIs directly (no SDK): Identity Toolkit for the shop account, and Firestore for records (`shops/{uid}/rows`), photos and shop settings. Every device keeps a full copy. Uploads go in batches of up to 400, and downloads page through records in time order. The most recent change wins. Invoice-number clashes are settled the same way on every device. Firestore security rules limit each account to its own records. Setup steps are in [CLOUD-SETUP.md](CLOUD-SETUP.md).
-- **Google Drive** uses Google's sign-in for installed apps: the system browser, a one-time `127.0.0.1` address, PKCE, and only the `drive.file` permission. Calls go straight to the Drive v3 REST API with no SDK, using multipart uploads (resumable for files over 4 MB) and hidden `appProperties` tags to find folders and invoice PDFs again. The Android app makes invoice PDFs in a hidden web view.
+- **Sync and backups** use Google's sign-in for installed apps: the system browser, a one-time `127.0.0.1` address, PKCE, and only the `drive.file` permission. Calls go straight to the Drive v3 REST API with no SDK, using multipart uploads (resumable for files over 4 MB) and hidden `appProperties` tags to find folders and invoice PDFs again. Sync writes each device's changes as small JSON change files in the shop's Drive. Other devices list new ones by `modifiedTime` and merge them with last-writer-wins rules (invoice-number clashes are settled the same way everywhere). Every so often a device writes a snapshot and moves old change files to the bin. The Android app makes invoice PDFs in a hidden web view.
 - **Security:** requests from the shop computer itself are trusted. Every other device signs in with a PIN, stored as a salted scrypt hash. Email and Twilio passwords are encrypted with Windows DPAPI.
 - **Outside services:** VIN lookup uses the free NHTSA vPIC service. Email goes through your own email account (SMTP), and texts go through Twilio.
 
