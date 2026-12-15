@@ -561,3 +561,7 @@ a.set-row.card{border:1px solid var(--line)}
 .setup-steps pre.addr{display:block;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
 .welcome-acct{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
 .welcome-acct>div{display:flex;flex-direction:column;gap:2px;flex:1 1 260px}
+/* customer rows: avatar beside the name; the "visits" word is for phones only */
+.row-item .ri-main.who{flex-direction:row;align-items:center}
+.row-item .ri-amt small.show-sm{display:none}
+@media (max-width:760px){.row-item .ri-amt small.show-sm{display:block;color:var(--muted)}}
