@@ -8,6 +8,7 @@ const { openDatabase } = require('./db');
 const { createSync, SHOP_KEYS } = require('./sync');
 const { createCloud } = require('./cloud');
 const { createDrive } = require('./drive');
+const APP_VERSION = require('../package.json').version;
 const { registerFeatures } = require('./features');
 const { seedDemo } = require('./demo');
 
@@ -119,7 +120,7 @@ async function createServer({ dataDir, port, renderPdf = null, secrets = { encry
   const api = express.Router();
   api.get('/me', (req, res) => res.json({
     local: req.local, authed: !!req.authed, canEdit: !!req.canEdit,
-    remoteEnabled: !!setting('pin_hash'), shopName: setting('shop_name'), platform, testMode, realUrl, standalone,
+    remoteEnabled: !!setting('pin_hash'), shopName: setting('shop_name'), platform, testMode, realUrl, standalone, version: APP_VERSION,
     cloud: req.local && !testMode ? (() => { const c = cloud.status(); return { configured: c.configured, signedIn: c.signedIn, login: c.login, state: c.state, last_ok: c.last_ok, last_error: c.last_error }; })() : null,
     sync: req.local ? { role: setting('sync_role') || 'hub', hub_name: setting('sync_hub_name') || '', last_ok: setting('sync_last_ok') || '', last_error: setting('sync_last_error') || '' } : null
   }));
@@ -212,6 +213,17 @@ async function createServer({ dataDir, port, renderPdf = null, secrets = { encry
   api.get('/windows/network', localOnly, wrap(async () => (windows ? { available: true, ...(await windows.network()) } : { available: false })));
   api.post('/windows/firewall', localOnly, wrap(async () => (windows ? windows.allowFirewall() : { ok: false, error: 'Only on Windows.' })));
   api.post('/windows/open', localOnly, wrap(async req => (windows ? (req.body?.what === 'firewall' ? windows.openFirewallSettings() : windows.openNetworkSettings()) : { ok: false })));
+  // Where this device keeps everything, and how much (for Help and the More page).
+  api.get('/storage', localOnly, (req, res) => {
+    const n = sql => db.get(sql).n;
+    let bytes = 0, photoBytes = 0, photos = 0;
+    try { bytes = platform === 'phone' ? db.exportBytes().length : fs.statSync(path.join(dataDir, 'shop.db')).size; } catch {}
+    try { for (const f of fs.readdirSync(photosDir)) { photos++; try { photoBytes += fs.statSync(path.join(photosDir, f)).size; } catch {} } } catch {}
+    res.json({
+      device: platform === 'phone' ? 'phone' : 'computer', path: platform === 'phone' ? '' : dataDir, bytes: bytes + photoBytes,
+      counts: { invoices: n('SELECT COUNT(*) n FROM invoices'), customers: n('SELECT COUNT(*) n FROM customers'), vehicles: n('SELECT COUNT(*) n FROM vehicles'), payments: n('SELECT COUNT(*) n FROM payments'), photos }
+    });
+  });
   // ---------- account & online sync ----------
   const cloudOnly = (req, res, next) => (testMode ? res.status(409).json({ error: 'Online sync is off in test mode, so practice data never reaches your real account.' }) : next());
   api.get('/cloud/status', localOnly, (req, res) => res.json(testMode ? { configured: false, signedIn: false, testMode: true } : cloud.status()));

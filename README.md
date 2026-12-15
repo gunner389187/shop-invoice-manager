@@ -17,10 +17,12 @@ It runs on the shop computer, so there's no monthly fee and no internet needed. 
 
 | Feature | What it means for you |
 |---|---|
+| 🧭 **Made for beginners** | A step-by-step setup, a guided tour of your first repair order, a ? tip next to anything confusing, and a built-in Help & how-to page. |
 | 🧾 **Write estimates and invoices** | Add labour, parts and fees. Tax, totals and profit work themselves out. |
 | 🏷️ **Flat-rate services** | Save jobs you always charge one price for, like an oil change package or a tire swap, then add them in one tap. |
-| 🔧 **Track every job** | Each job moves through Estimate → Approved → In progress → Invoiced, so you always know what's on the floor. |
-| 🔍 **Find anyone fast** | One search box finds customers by name or phone, and vehicles by plate, VIN or invoice number. |
+| 🔧 **Track every job** | Each job moves through Estimate → Approved → Working on it → Invoiced. A box at the top always shows the next step, and Home shows every job in the shop by stage. |
+| 💾 **Saves as you go** | Repair orders save by themselves a moment after you type. Every invoice, customer and photo is kept on the device itself, so the app works with no internet. |
+| 🔍 **Find anyone fast** | The search box at the top of every screen finds customers by name or phone, and vehicles by plate, VIN or invoice number. |
 | ✅ **Do vehicle inspections** | Mark each item good, soon or now, add notes and photos, and turn problems into quote lines with one tap. |
 | ✉️ **Email or text invoices** | Send a PDF invoice by email, or a text with the total. |
 | 🔔 **Remind customers about service** | The app sees who's due for an oil change or other service and lists them for you. |

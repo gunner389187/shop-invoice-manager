@@ -1,5 +1,34 @@
 # Changelog
 
+## 2.0.0 — a new look, made for beginners
+
+**A new design for both apps.** Every screen has been redone: warmer colours, bigger buttons and text, light and dark modes, and layouts made for each screen size.
+- **Windows:** a clean sidebar with a **New repair order** button always at the top, grouped menus, and a search box across the top of every screen that finds customers, vehicles and invoices as you type. Use the arrow keys and Enter to open one.
+- **Phone:** a title bar with search and help, and bottom tabs with a big round **+** for a new repair order. Less-used pages live under **More**. Pop-ups slide up from the bottom.
+- **Home:** quick buttons (New repair order, Take a payment, Customers, Reminders), today's numbers, a board of every job in the shop by stage, and recent invoices.
+- **Lists:** clear rows with colour-coded status. Filters use plain words: *Waiting approval*, *Being worked on*, *Still owing*, *Partly paid*, *Not paid*.
+
+**The repair order screen, rebuilt.**
+- A progress bar (Estimate → Approved → Working on it → Invoiced), and a **next step** box with one obvious button: *Customer approved*, *Start work*, *Finish & make invoice*, *Record payment*.
+- Work and parts are now cards instead of a wide table, with labels that fit the line (*Hours* and *Rate / hr* for labour, *Price each* for parts).
+- **Saves by itself.** Changes save a moment after you stop typing, and the top of the screen says *All changes saved*. Leaving the page saves anything still waiting.
+- Totals and payments sit beside the job on a computer. On a phone, a bar pinned to the bottom shows the total and the next-step button.
+
+**Beginner help everywhere.**
+- **Guided first setup:** six short steps (new shop or sign in, shop details, logo, location and taxes, prices, done).
+- **Guided tour of your first repair order:** a coach panel highlights what to tap and moves on by itself as you go, from New repair order to the payment. Start it at the end of setup, from the Getting started list, or from Help.
+- **? tips** next to anything that might be confusing: odometer, what the customer said, line types, your cost, profit, payments, private notes and more.
+- **Help & how-to** page with searchable answers to common questions, organised by topic.
+- **Getting started** checklist on Home, with a progress bar.
+
+**Your data, on your device.** Help and More show exactly what's saved on this computer or phone (invoices, customers, vehicles, photos and size), and on Windows, the folder it's in.
+
+**Fixes found while testing every screen**
+- Leaving setup half-way (for example with the phone's back button) left the menus hidden.
+- The guided tour could stop with an error on pages where a step had nothing to point at.
+- Labels added to the service reminder rule boxes for screen readers.
+- Invoice badges now say *Partly paid* and *Not paid* everywhere, to match the filters.
+
 ## 1.12.0
 
 **Google Drive.** Connect the shop's Google account under *Settings → Google Drive*, on both the Windows app and the Android app.

@@ -9,8 +9,8 @@ const money = n => (Number(n) || 0).toLocaleString('en-US', { style: 'currency',
 const r2 = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const fmtDate = d => d ? new Date(d + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '';
 const todayStr = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
-const STATUS_LABEL = { estimate: 'Estimate', approved: 'Approved', in_progress: 'In progress', completed: 'Invoiced' };
-const PAY_LABEL = { paid: 'Paid', partial: 'Partial', unpaid: 'Unpaid' };
+const STATUS_LABEL = { estimate: 'Estimate', approved: 'Approved', in_progress: 'Working on it', completed: 'Invoiced' };
+const PAY_LABEL = { paid: 'Paid', partial: 'Partly paid', unpaid: 'Not paid' };
 const photoSrc = file => (window.SIM_LOCAL ? window.SIM_LOCAL.photoURL(file) : '/api/photos/' + encodeURIComponent(file));
 const DU = () => (SETTINGS.distance_unit === 'km' ? 'km' : 'mi');
 const ODO = () => (SETTINGS.distance_unit === 'km' ? 'Odometer' : 'Mileage');
@@ -77,7 +77,7 @@ function applyTheme() {
   const pref = getThemePref();
   const dark = pref === 'dark' || (pref === 'system' && darkMQ.matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  document.querySelector('meta[name=theme-color]')?.setAttribute('content', dark ? '#0A0B0E' : '#16181D');
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', dark ? '#0F0F0E' : '#F5F4F2');
   if (window.AndroidApp) { try { const c = getComputedStyle(document.body || document.documentElement).backgroundColor.match(/\d+/g) || []; window.AndroidApp.setBars(dark, c.length >= 3 ? '#' + c.slice(0, 3).map(n => (+n).toString(16).padStart(2, '0')).join('') : (dark ? '#0A0B0E' : '#F4F5F7')); } catch {} }
   $$('[data-theme-pick]').forEach(b => b.classList.toggle('on', b.dataset.themePick === pref));
 }
@@ -150,6 +150,8 @@ const routes = [
   [/^#\/settings$/, () => renderSettings(), 'settings'],
   [/^#\/settings\/(\w+)$/, p => renderSettings(p), 'settings'],
   [/^#\/reminders$/, renderReminders, 'reminders'],
+  [/^#\/help$/, renderHelp, 'help'],
+  [/^#\/more$/, renderMore, 'more'],
   [/^#\/login$/, renderLogin, ''],
   [/^#\/welcome$/, renderWelcome, '']
 ];
@@ -162,16 +164,21 @@ async function router() {
   try { await prev; if (gen === routeGen) await routeOnce(); } finally { done(); }
 }
 async function routeOnce() {
-  if (dirty && !confirm('You have unsaved changes on this repair order. Leave without saving?')) {
-    history.replaceState(null, '', lastHash); return;
+  // Edits on a repair order save by themselves; if one is still waiting, save it before leaving.
+  if (dirty && openOrderSave) {
+    try { await openOrderSave(); }
+    catch { if (!confirm('Your last changes on this repair order couldn’t be saved. Leave anyway?')) { history.replaceState(null, '', lastHash); return; } }
   }
-  dirty = false; lastHash = location.hash;
+  dirty = false; openOrderSave = null; lastHash = location.hash;
   $$('.modal-bg').forEach(m => m.remove()); // leaving a page closes its pop-ups
   const h = location.hash || '#/';
   for (const [re, fn, nav] of routes) {
     const m = h.match(re);
     if (m) {
-      $$('[data-nav]').forEach(a => a.classList.toggle('active', a.dataset.nav === nav));
+      $$('[data-nav]').forEach(a => a.classList.toggle('active', a.dataset.nav === nav || (nav === 'customers' || nav === 'reminders' || nav === 'help' || nav === 'settings') && a.dataset.nav === 'more'));
+      setTitle(TITLES[nav] || ''); saveState(''); document.body.classList.remove('has-action-bar'); document.onkeydown = null;
+      // Setup and sign-in hide the menus; every other page brings them back (even if setup was left half-way).
+      if (nav) ['#sidebar', '#tabs', '#topbar'].forEach(sel => { const el = $(sel); if (el) el.style.display = ''; });
       view.innerHTML = '<div class="empty">Loading…</div>';
       try { await fn(...m.slice(1)); applyTheme(); } catch (e) { if (e.message !== 'Sign in required') view.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
       view.focus({ preventScroll: true }); window.scrollTo(0, 0);
@@ -195,79 +202,127 @@ window.__appPause = async () => { try { if (dirty && openOrderSave) await openOr
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && window.SIM_LOCAL) window.__appPause(); });
 window.addEventListener('beforeunload', e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
 
-/* ---------------- dashboard ---------------- */
+/* ---------------- shell: titles, search, New buttons ---------------- */
+const SVG = {
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  orders: '<path d="M14.7 6.3a4 4 0 00-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 005.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/>',
+  invoices: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6M9 16h4"/>',
+  customers: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0113 0M16 4.5a3.5 3.5 0 010 7M18 14.5a6.5 6.5 0 013.5 5.5"/>',
+  bell: '<path d="M6 17V11a6 6 0 1112 0v6l2 2H4zM10 21h4"/>',
+  money: '<circle cx="12" cy="12" r="9"/><path d="M15 9.5c-.5-1-1.6-1.5-3-1.5-1.7 0-3 .9-3 2s1.3 1.7 3 2 3 .9 3 2-1.3 2-3 2c-1.4 0-2.5-.5-3-1.5M12 6v2M12 16v2"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 015 .5c0 1.5-2.5 2-2.5 3.5M12 17h.01"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
+  car: '<path d="M5 17h14M3 13l2-6h14l2 6v5h-3v-2H6v2H3z"/><circle cx="7.5" cy="14.5" r="1"/><circle cx="16.5" cy="14.5" r="1"/>',
+  box: '<path d="M3 7l9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10"/>',
+  play: '<circle cx="12" cy="12" r="9"/><path d="M10 8.5l5 3.5-5 3.5z"/>',
+  storage: '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>'
+};
+const svgI = (n, cls = '') => `<svg ${cls ? `class="${cls}"` : ''} viewBox="0 0 24 24" aria-hidden="true">${SVG[n] || ''}</svg>`;
+const TITLES = { dash: 'Home', orders: 'Repair orders', invoices: 'Invoices', customers: 'Customers', reminders: 'Service reminders', settings: 'Settings', help: 'Help', more: 'More' };
+function setTitle(t) { const el = $('#tbTitle'); if (el) el.textContent = t; }
+function saveState(state, text) {
+  const el = $('#saveState'); if (!el) return;
+  el.className = 'save-state' + (state ? ' ' + state : '');
+  // On a phone only the short part shows ("Saved"), so the page title has room.
+  el.innerHTML = text ? esc(text).replace(/^All changes saved$/, '<span class="long">All changes </span>saved') : '';
+}
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-new-ro]')) { e.preventDefault(); if (!ME.canEdit) return toast('This device can only look at invoices.'); newRepairOrder(); }
+});
+window.addEventListener('scroll', () => $('#topbar')?.classList.toggle('scrolled', window.scrollY > 4), { passive: true });
+
+// One search box (top of every page) finds customers, vehicles and invoices as you type.
+(function wireTopSearch() {
+  const form = $('#topSearch'), box = $('#gsResults'), wrap = $('#gsWrap'), input = $('#topQ');
+  if (!form) return;
+  let t, sel = -1, last = '';
+  const close = () => { box.hidden = true; sel = -1; wrap.classList.remove('open'); };
+  const links = () => $$('a.gs-r', box);
+  const mark = () => links().forEach((a, i) => a.classList.toggle('sel', i === sel));
+  const run = async () => {
+    const q = input.value.trim(); last = q;
+    if (!q) { box.hidden = true; return; }
+    let r; try { r = await api('/search?q=' + encodeURIComponent(q)); } catch { return; }
+    if (q !== last) return;
+    const part = (title, list) => list.length ? `<div class="gs-h">${title}</div>${list.join('')}` : '';
+    box.innerHTML = part('Invoices & repair orders', r.invoices.map(i => `<a class="gs-r" href="#/invoice/${i.id}"><span><strong>#${i.number} · ${esc(i.customer_name)}</strong><small>${esc(i.vehicle_label || '')} · ${money(i.total)}</small></span>${payPill(i)}</a>`))
+      + part('Customers', r.customers.map(c => `<a class="gs-r" href="#/customer/${c.id}"><span><strong>${esc(c.name)}</strong><small>${esc(c.phone || c.email || 'Customer')}</small></span></a>`))
+      + part('Vehicles', r.vehicles.map(v => `<a class="gs-r" href="#/vehicle/${v.id}"><span><strong>${esc(vehLabel(v) || 'Vehicle')}</strong><small>${esc([v.customer_name, v.plate, v.vin && 'VIN ' + v.vin].filter(Boolean).join(' · '))}</small></span></a>`))
+      || `<div class="empty small">Nothing matches “${esc(q)}”.</div>`;
+    box.insertAdjacentHTML('beforeend', `<a class="gs-r" href="#/invoices?q=${encodeURIComponent(q)}"><span><strong>Search all invoices for “${esc(q)}”</strong><small>Includes paid and older invoices</small></span>›</a>`);
+    box.hidden = false; sel = -1;
+  };
+  input.addEventListener('input', () => { clearTimeout(t); t = setTimeout(run, 180); });
+  input.addEventListener('focus', () => { if (input.value.trim()) run(); });
+  input.addEventListener('keydown', e => {
+    const l = links();
+    if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(l.length - 1, sel + 1); mark(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(0, sel - 1); mark(); }
+    else if (e.key === 'Escape') { input.blur(); close(); }
+  });
+  form.addEventListener('submit', e => { e.preventDefault(); const l = links(); const a = l[sel >= 0 ? sel : 0]; if (a) { location.hash = a.getAttribute('href'); input.value = ''; close(); input.blur(); } });
+  box.addEventListener('click', e => { if (e.target.closest('a.gs-r')) { input.value = ''; close(); } });
+  document.addEventListener('mousedown', e => { if (!wrap.contains(e.target) && e.target.id !== 'tbSearch' && !e.target.closest('#tbSearch,[data-open-search]')) close(); });
+  const open = () => { wrap.classList.add('open'); setTimeout(() => input.focus(), 30); };
+  $('#tbSearch')?.addEventListener('click', open);
+  document.addEventListener('click', e => { if (e.target.closest('[data-open-search]')) { e.preventDefault(); if (matchMedia('(max-width:760px)').matches) open(); else input.focus(); } });
+  window.addEventListener('hashchange', close);
+})();
+
+/* ---------------- home ---------------- */
 async function renderDashboard() {
   const s = await api('/stats');
+  const lanes = [['estimate', 'Waiting for approval'], ['approved', 'Approved — ready to start'], ['in_progress', 'Being worked on']];
+  const d = new Date();
   view.innerHTML = `
-  <div class="page-head">
-    <h1>${greeting()}</h1>
-    <form class="search" id="gsearch" role="search"><span class="sr">Search</span>
-      <input type="search" name="q" placeholder="Search name, phone, VIN, plate or invoice #" aria-label="Search" autocomplete="off"></form>
-    ${ME.canEdit ? '<button class="btn primary" id="newRO">+ New Repair Order</button>' : ''}
+  <div class="home-hero">
+    <div><h1>${greeting()}</h1>
+      <div class="date">${d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })} · ${esc(SETTINGS.shop_name || '')}</div></div>
   </div>
-  <div id="searchResults"></div>
+  <button class="search show-sm" data-open-search type="button" style="width:100%;margin-bottom:16px;color:var(--faint);text-align:left;cursor:text" id="homeSearch">Search customers, plates, invoices…</button>
+  ${ME.canEdit ? `<div class="quick">
+    <button class="q-main" data-new-ro type="button"><span class="q-ico">${svgI('plus')}</span><strong>New repair order</strong><small>Start a job or an estimate</small></button>
+    <a href="#/invoices?pay=owing"><span class="q-ico">${svgI('money')}</span><strong>Take a payment</strong><small>${s.unpaid_count ? `${s.unpaid_count} invoice${s.unpaid_count === 1 ? '' : 's'} owing` : 'Nothing owing right now'}</small></a>
+    <a href="#/customers"><span class="q-ico">${svgI('customers')}</span><strong>Customers</strong><small>${(s.counts.customers || 0).toLocaleString()} saved</small></a>
+    <a href="#/reminders"><span class="q-ico">${svgI('bell')}</span><strong>Reminders</strong><small>${s.reminders_due ? `${s.reminders_due} due` : 'None due'}</small></a>
+  </div>` : ''}
   ${gettingStarted(s)}
-  ${STANDALONE() && s.counts.invoices >= 5 && backupDue() && !ME.cloud?.signedIn ? `<a class="card pad backup-nudge" href="#/settings/backups"><strong>Time for a backup</strong><span>Your records are only on this phone. Send a copy to your email or Google Drive, or turn on online sync so your shop account keeps a copy.</span><b aria-hidden="true">›</b></a>` : ''}
-  <div class="grid" style="margin-bottom:20px">
-    <a class="card pad stat list-item" href="#/orders"><div class="small muted">Open repair orders</div><div class="n">${s.open}</div><div class="s">${s.awaiting_approval} estimates · ${s.in_progress} in progress</div></a>
-    <a class="card pad stat list-item" href="#/invoices?pay=unpaid"><div class="small muted">Unpaid balances</div><div class="n" style="color:${s.unpaid_total > 0 ? 'var(--bad)' : 'inherit'}">${money(s.unpaid_total)}</div><div class="s">${s.unpaid_count} invoice${s.unpaid_count === 1 ? '' : 's'}</div></a>
-    <div class="card pad stat"><div class="small muted">Collected today</div><div class="n">${money(s.collected_today)}</div><div class="s">Payments recorded today</div></div>
-    <div class="card pad stat"><div class="small muted">Invoiced this month</div><div class="n">${money(s.month_revenue)}</div><div class="s">${LAB()} ${money(s.month_labor)} · Parts ${money(s.month_parts)}${s.month_services ? ` · Services ${money(s.month_services)}` : ''}</div></div>
-    ${ME.canEdit ? `<div class="card pad stat"><div class="small muted">Profit this month</div><div class="n" style="color:var(--ok)">${money(s.month_profit)}</div><div class="s">${s.month_margin}% of sales · more accurate when you enter part costs</div></div>` : ''}
-    <a class="card pad stat list-item" href="#/reminders"><div class="small muted">Service reminders due</div><div class="n">${s.reminders_due}</div><div class="s">Customers to contact</div></a>
+  ${STANDALONE() && s.counts.invoices >= 5 && backupDue() && !ME.cloud?.signedIn && !DRIVE_CONNECTED() ? `<a class="card pad backup-nudge" href="#/settings/backups"><strong>Time for a backup</strong><span>Everything is saved on this phone. Send a copy to your email or Google Drive, or turn on online sync, so a lost phone doesn’t mean lost invoices.</span><b aria-hidden="true">›</b></a>` : ''}
+  <div class="stats">
+    <a class="card pad stat" href="#/orders"><span class="k">In the shop</span><span class="n">${s.open}</span><span class="s">${s.awaiting_approval} waiting approval · ${s.in_progress} being worked on</span></a>
+    <a class="card pad stat" href="#/invoices?pay=owing"><span class="k">Owed to you</span><span class="n" style="color:${s.unpaid_total > 0 ? 'var(--bad)' : 'inherit'}">${money(s.unpaid_total)}</span><span class="s">${s.unpaid_count} invoice${s.unpaid_count === 1 ? '' : 's'} not fully paid</span></a>
+    <div class="card pad stat"><span class="k">Collected today</span><span class="n">${money(s.collected_today)}</span><span class="s">Payments recorded today</span></div>
+    <div class="card pad stat"><span class="k">Invoiced this month</span><span class="n">${money(s.month_revenue)}</span><span class="s">${ME.canEdit ? `Profit ${money(s.month_profit)} (${s.month_margin}%)` : `${LAB()} ${money(s.month_labor)} · Parts ${money(s.month_parts)}`}</span></div>
   </div>
-  <div class="row">
-    <section class="card" style="flex:999 1 520px;min-width:0">
-      <div class="card-head"><h2>Recent invoices</h2><a href="#/invoices" class="small" style="font-weight:600">View all</a></div>
-      ${invoiceTable(s.recent, 'No invoices yet. Finished repair orders show up here.')}
-    </section>
-    <section class="card" style="flex:1 1 300px">
-      <div class="card-head"><h2>Open repair orders</h2><a href="#/orders" class="small" style="font-weight:600">View all</a></div>
-      <div style="padding:12px 16px;display:flex;flex-direction:column;gap:10px">
-      ${s.open_orders.length ? s.open_orders.map(o => `
-        <a class="list-item" href="#/invoice/${o.id}">
-          <div class="li-top small"><strong>#${o.number} · ${esc(o.customer_name)}</strong><span class="pill ${o.status}">${STATUS_LABEL[o.status]}</span></div>
-          <div class="small muted" style="margin-top:4px">${esc(o.vehicle_label || 'No vehicle')} · ${money(o.total)}</div>
-        </a>`).join('') : '<div class="empty">Nothing in the shop right now.</div>'}
-      </div>
-    </section>
-  </div>`;
-  $('#newRO')?.addEventListener('click', newRepairOrder);
-  wireGlobalSearch();
+  <section class="card" style="margin-bottom:20px">
+    <div class="card-head"><h2>Jobs in the shop ${tip('Every job moves left to right: an estimate, then the customer approves it, then you work on it. When it’s done, it becomes an invoice.')}</h2><a href="#/orders" class="small" style="font-weight:600">All repair orders</a></div>
+    <div class="board">${lanes.map(([st, label]) => {
+      const jobs = s.open_orders.filter(o => o.status === st);
+      return `<div class="lane"><h3>${label}<span class="pill ${st}">${jobs.length}</span></h3>${jobs.map(o => `<a class="job" href="#/invoice/${o.id}"><strong>#${o.number} · ${esc(o.customer_name)}</strong><small>${esc(o.vehicle_label || 'No vehicle')} · ${money(o.total)}</small></a>`).join('') || '<div class="empty">Nothing here</div>'}</div>`;
+    }).join('')}</div>
+  </section>
+  <section class="card">
+    <div class="card-head"><h2>Recent invoices</h2><a href="#/invoices" class="small" style="font-weight:600">All invoices</a></div>
+    ${invoiceTable(s.recent, 'No invoices yet. When you finish a repair order it becomes an invoice and shows up here.')}
+  </section>`;
 }
 function greeting() { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; }
-
-function wireGlobalSearch() {
-  const form = $('#gsearch'); const out = $('#searchResults'); let t;
-  const run = async () => {
-    const q = form.q.value.trim();
-    if (!q) { out.innerHTML = ''; return; }
-    const r = await api('/search?q=' + encodeURIComponent(q));
-    const parts = [];
-    r.invoices.forEach(i => parts.push(`<a class="list-item" href="#/invoice/${i.id}"><div class="li-top"><strong>Invoice #${i.number}</strong>${payPill(i)}</div><div class="small muted">${esc(i.customer_name)} · ${esc(i.vehicle_label)} · ${money(i.total)}</div></a>`));
-    r.customers.forEach(c => parts.push(`<a class="list-item" href="#/customer/${c.id}"><strong>${esc(c.name)}</strong><div class="small muted">Customer · ${esc(c.phone || c.email || '')}</div></a>`));
-    r.vehicles.forEach(v => parts.push(`<a class="list-item" href="#/vehicle/${v.id}"><strong>${esc(vehLabel(v) || 'Vehicle')}</strong><div class="small muted">${esc([v.customer_name, v.customer_phone, v.plate, v.vin && 'VIN ' + v.vin].filter(Boolean).join(' · '))}</div></a>`));
-    out.innerHTML = `<div class="card pad" style="margin-bottom:20px"><div class="label" style="margin-bottom:10px">Results</div><div class="stack" style="gap:8px">${parts.join('') || '<div class="muted">No customers or vehicles match.</div>'}</div>
-      <div class="small" style="margin-top:10px"><a href="#/invoices?q=${encodeURIComponent(q)}" style="font-weight:600">Search all invoices for “${esc(q)}” →</a></div></div>`;
-  };
-  form.addEventListener('input', () => { clearTimeout(t); t = setTimeout(run, 200); });
-  form.addEventListener('submit', e => { e.preventDefault(); run(); });
-}
+const DRIVE_CONNECTED = () => !!(DRIVE_ST && DRIVE_ST.connected);
 
 function invoiceTable(rows, emptyMsg) {
-  if (!rows.length) return `<div class="empty">${esc(emptyMsg)}</div>`;
-  return `<div class="table-wrap"><table>
-    <thead><tr><th>No.</th><th class="hide-sm">Date</th><th>Customer</th><th class="hide-sm">Vehicle</th><th class="r">Total</th><th>Status</th></tr></thead>
-    <tbody>${rows.map(i => `<tr class="click" data-href="#/invoice/${i.id}">
-      <td><a href="#/invoice/${i.id}" style="font-weight:600;color:inherit;text-decoration:none">#${i.number}</a></td>
-      <td class="muted hide-sm">${fmtDate(i.date)}</td><td>${esc(i.customer_name)}<div class="small muted show-sm">${fmtDate(i.date)}${i.vehicle_label ? ' · ' + esc(i.vehicle_label) : ''}</div></td>
-      <td class="muted hide-sm">${esc(i.vehicle_label)}</td><td class="r">${money(i.total)}</td><td>${payPill(i)}</td></tr>`).join('')}
-    </tbody></table></div>`;
+  if (!rows.length) return `<div class="empty-state">${svgI('invoices')}<span>${esc(emptyMsg)}</span></div>`;
+  return `<div class="rows-head"><span>No.</span><span>Customer</span><span>Vehicle</span><span class="ri-date">Date</span><span class="r">Total</span><span class="r">Status</span></div>
+  <div class="rows">${rows.map(i => {
+    const owing = i.status === 'completed' && i.balance > 0 && i.pay_status === 'partial';
+    return `<a class="row-item" href="#/invoice/${i.id}">
+      <span class="ri-num">#${i.number}</span>
+      <span class="ri-main"><strong>${esc(i.customer_name)}</strong><small class="show-sm">#${i.number} · ${fmtDate(i.date)}</small></span>
+      <span class="ri-sub">${esc(i.vehicle_label || '—')}</span>
+      <span class="ri-date muted">${fmtDate(i.date)}</span>
+      <span class="ri-amt">${money(i.total)}${owing ? `<small>${money(i.balance)} owing</small>` : ''}</span>
+      <span class="ri-st">${payPill(i)}</span></a>`;
+  }).join('')}</div>`;
 }
-view.addEventListener('click', e => {
-  const tr = e.target.closest('tr[data-href]');
-  if (tr && !e.target.closest('a,button,input,select')) location.hash = tr.dataset.href;
-});
 
 /* ---------------- invoice & repair order lists ---------------- */
 async function renderInvoiceList(kind) {
@@ -276,30 +331,30 @@ async function renderInvoiceList(kind) {
   const state = { q: params.get('q') || '', status: isOrders ? 'open' : 'completed', pay: params.get('pay') || '', from: '', to: '', offset: 0 };
   view.innerHTML = `
   <div class="page-head">
-    <h1>${isOrders ? 'Repair orders' : 'Invoices'}</h1>
-    <form class="search" id="lsearch" role="search"><span class="sr">Search</span>
-      <input type="search" name="q" value="${esc(state.q)}" placeholder="Name, phone, plate, VIN, make/model or invoice #" aria-label="Search" autocomplete="off"></form>
-    ${ME.canEdit && isOrders ? '<button class="btn primary" id="newRO">+ New repair order</button>' : ''}
-    ${!isOrders && ME.local ? '<a class="btn" href="/api/export/invoices.csv">Export CSV</a>' : ''}
+    <h1>${isOrders ? 'Repair orders' : 'Invoices'} ${tip(isOrders ? 'Jobs that aren’t finished yet: estimates, approved jobs and jobs being worked on. Finished jobs move to Invoices.' : 'Finished jobs. Use the buttons to see what’s still owed, and tap an invoice to take a payment, print it or send it.')}</h1>
+    ${ME.canEdit && isOrders ? `<button class="btn primary" data-new-ro id="newRO">${svgI('plus')}New repair order</button>` : ''}
+    ${!isOrders && ME.local ? '<a class="btn" href="/api/export/invoices.csv">Export to spreadsheet</a>' : ''}
   </div>
-  <div class="row" style="margin-bottom:12px;align-items:center">
-    <div class="chips" id="chips">${(isOrders
-      ? [['open', 'All open'], ['estimate', 'Estimates'], ['approved', 'Approved'], ['in_progress', 'In progress']]
-      : [['', 'All'], ['owing', 'Owing'], ['unpaid', 'Unpaid'], ['partial', 'Partly paid'], ['paid', 'Paid']]
-    ).map(([v, l]) => `<button class="chip" data-v="${v}">${l}</button>`).join('')}</div>
+  <div class="row" style="margin-bottom:14px;align-items:center;gap:10px">
+    <form class="search" id="lsearch" role="search" style="flex:1 1 280px"><span class="sr">Search</span>
+      <input type="search" name="q" value="${esc(state.q)}" placeholder="Name, phone, plate, VIN, make/model or #" aria-label="Search this list" autocomplete="off"></form>
     ${!isOrders ? `<div class="row" style="gap:8px;align-items:center"><label class="small muted" for="from">From</label><input class="input" type="date" id="from" style="width:auto"><label class="small muted" for="to">to</label><input class="input" type="date" id="to" style="width:auto"></div>` : ''}
   </div>
+  <div class="chips" id="chips" style="margin-bottom:14px">${(isOrders
+    ? [['open', 'All open'], ['estimate', 'Waiting approval'], ['approved', 'Approved'], ['in_progress', 'Being worked on']]
+    : [['', 'All'], ['owing', 'Still owing'], ['unpaid', 'Not paid'], ['partial', 'Partly paid'], ['paid', 'Paid']]
+  ).map(([v, l]) => `<button class="chip" data-v="${v}" type="button">${l}</button>`).join('')}</div>
   <div class="small muted" id="listSummary" style="margin-bottom:8px"></div>
   <section class="card" id="listBox"></section>
-  <div style="text-align:center;margin-top:12px"><button class="btn" id="more" hidden>Show more</button></div>`;
+  <div style="text-align:center;margin-top:14px"><button class="btn" id="more" hidden>Show more</button></div>`;
   let rows = [];
   const load = async (append = false) => {
     if (!append) state.offset = 0;
     const qs = new URLSearchParams({ q: state.q, status: state.status, pay: state.pay, from: state.from, to: state.to, offset: state.offset, limit: 100 });
     const d = await api('/invoices?' + qs);
     rows = append ? rows.concat(d.rows) : d.rows;
-    $('#listBox').innerHTML = invoiceTable(rows, state.q ? `Nothing matches “${state.q}”.` : isOrders ? 'No open repair orders. Click “New repair order” to start one.' : 'No invoices match.');
-    $('#listSummary').textContent = d.total ? `${d.total.toLocaleString()} ${isOrders ? 'repair order' : 'invoice'}${d.total === 1 ? '' : 's'} · ${money(d.sum)} total${!isOrders && d.owing ? ` · ${money(d.owing)} owing` : ''}${d.total > rows.length ? ` · showing ${rows.length}` : ''}` : '';
+    $('#listBox').innerHTML = invoiceTable(rows, state.q ? `Nothing matches “${state.q}”.` : isOrders ? 'No open repair orders. Tap “New repair order” to start one.' : state.pay ? 'No invoices in this group.' : 'No invoices yet. Finished repair orders show up here.');
+    $('#listSummary').textContent = d.total ? `${d.total.toLocaleString()} ${isOrders ? 'repair order' : 'invoice'}${d.total === 1 ? '' : 's'} · ${money(d.sum)} total${!isOrders && d.owing ? ` · ${money(d.owing)} still owing` : ''}${d.total > rows.length ? ` · showing ${rows.length}` : ''}` : '';
     $('#more').hidden = rows.length >= d.total;
     $$('#chips .chip').forEach(c => c.classList.toggle('on', c.dataset.v === (isOrders ? state.status : state.pay)));
   };
@@ -309,7 +364,6 @@ async function renderInvoiceList(kind) {
   $('#from')?.addEventListener('change', e => { state.from = e.target.value; load(); });
   $('#to')?.addEventListener('change', e => { state.to = e.target.value; load(); });
   $('#more').addEventListener('click', () => { state.offset = rows.length; load(true); });
-  $('#newRO')?.addEventListener('click', newRepairOrder);
   await load();
 }
 
@@ -496,121 +550,154 @@ async function renderInvoice(id) {
   if (!ME.canEdit) return renderInvoiceReadOnly(inv);
   const veh = inv.vehicle, cust = inv.customer;
   const statuses = ['estimate', 'approved', 'in_progress', 'completed'];
+  const STEP_LABEL = { estimate: 'Estimate', approved: 'Approved', in_progress: 'Working on it', completed: 'Invoiced' };
+  let saveTimer = null, changeGen = 0, saving = null;
+  const isDone = () => inv.status === 'completed';
+  const nextStep = () => {
+    const t = calcTotals(inv);
+    if (inv.status === 'estimate') return { text: inv.items.length ? 'Send the estimate to the customer. When they say yes, tap “Customer approved”.' : 'Add the work and parts below. Then send the estimate to the customer.', title: 'Waiting for the customer to approve', btn: 'Customer approved', go: 'approved', alt: inv.items.length ? 'Send estimate' : '' };
+    if (inv.status === 'approved') return { title: 'Approved — ready to start', text: 'When the vehicle is in the bay, tap “Start work”.', btn: 'Start work', go: 'in_progress' };
+    if (inv.status === 'in_progress') return { title: 'Being worked on', text: 'Add anything else you did or used. When the job is done, turn it into an invoice.', btn: 'Finish & make invoice', go: 'completed' };
+    if (t.balance > 0) return { title: `Invoice #${inv.number} is ready`, text: `${money(t.balance)} still owing. When the customer pays, record the payment.`, btn: 'Record payment', act: 'pay', alt: 'Send invoice' };
+    return { title: 'Paid in full', text: 'All done. Print a copy or send it to the customer.', btn: 'Print or PDF', act: 'print', alt: 'Send invoice' };
+  };
   const draw = () => {
     const idx = statuses.indexOf(inv.status);
+    const ns = nextStep();
+    setTitle(`${isDone() ? 'Invoice' : 'Repair order'} #${inv.number}`);
     view.innerHTML = `
     <div class="page-head">
-      <a href="#/orders" class="small" style="font-weight:600;text-decoration:none">← Repair orders</a>
-      <h1>${inv.status === 'completed' ? 'Invoice' : 'Repair order'} #${inv.number} <span class="pill ${inv.status}" style="vertical-align:middle;font-size:13px">${STATUS_LABEL[inv.status]}</span></h1>
-      <span id="dirtyMark" class="small muted"></span>
-      <a class="btn" href="#/invoice/${inv.id}/print">Print or PDF</a>
+      <a href="${isDone() ? '#/invoices' : '#/orders'}" class="crumb">← ${isDone() ? 'Invoices' : 'Repair orders'}</a>
+      <h1>${isDone() ? 'Invoice' : 'Repair order'} #${inv.number} ${payPill({ ...inv, pay_status: (t => t.total > 0 && t.balance <= 0 ? 'paid' : t.paid > 0 ? 'partial' : 'unpaid')(calcTotals(inv)) })}</h1>
+      <a class="btn" href="#/invoice/${inv.id}/print" id="printBtn">Print or PDF</a>
       <button class="btn" id="sendBtn">Email or text</button>
-      <button class="btn primary" id="save">Save</button>
+      <button class="btn" id="save" title="Changes save by themselves; this saves right now">Save</button>
     </div>
-    <div class="hint" style="margin:-6px 0 8px">Tap a step to move this job along. “Invoiced” turns it into a final invoice.</div>
-    <ol class="steps" aria-label="Status">${statuses.map((s, i) => `<li><button data-status="${s}" class="${i < idx ? 'done' : i === idx ? 'cur' : ''}">${i + 1} ${STATUS_LABEL[s]}</button></li>`).join('')}</ol>
-    <div class="stack">
-      <div class="grid2">
-        <section class="card pad">
-          <div class="li-top"><span class="label">Customer</span><a class="small" href="#/customer/${cust.id}" style="font-weight:600">Open</a></div>
-          <div style="font-weight:600;font-size:16px;margin-top:6px">${esc(cust.name)}</div>
-          <div class="small muted" style="line-height:1.6">${esc([cust.phone, cust.email].filter(Boolean).join(' · ') || 'No contact info')}</div>
+    <ol class="tracker" aria-label="Job progress">${statuses.map((s, i) => `<li><button type="button" data-status="${s}" class="${i < idx ? 'done' : i === idx ? 'cur' : ''}" aria-current="${i === idx ? 'step' : 'false'}">${STEP_LABEL[s]}</button></li>`).join('')}</ol>
+    <div class="next-step" id="nextStep"><p><strong>${esc(ns.title)}</strong>${esc(ns.text)}</p>
+      <div class="row" style="gap:8px">${ns.alt ? `<button class="btn" id="nextAlt">${esc(ns.alt)}</button>` : ''}<button class="btn primary" id="nextBtn">${esc(ns.btn)}</button></div></div>
+    <div class="ro-layout">
+      <div class="stack">
+        <section class="card who-card">
+          <div><div class="li-top"><span class="label">Customer</span><a class="small" href="#/customer/${cust.id}" style="font-weight:600">Open</a></div>
+            <div class="big">${esc(cust.name)}</div>
+            <div class="small muted" style="line-height:1.6">${cust.phone ? `<a href="tel:${esc(cust.phone.replace(/[^\d+]/g, ''))}">${esc(cust.phone)}</a>` : ''}${cust.phone && cust.email ? ' · ' : ''}${esc(cust.email || '')}${!cust.phone && !cust.email ? 'No phone or email yet' : ''}</div></div>
+          <div><div class="li-top"><span class="label">Vehicle</span>${veh ? `<a class="small" href="#/vehicle/${veh.id}" style="font-weight:600">History</a>` : ''}</div>
+            <div class="big">${esc(vehLabel(veh) || 'No vehicle')}</div>
+            <div class="small muted" style="line-height:1.6">${veh ? esc([veh.plate && 'Plate ' + veh.plate, veh.vin && 'VIN ' + veh.vin].filter(Boolean).join(' · ')) : ''}</div></div>
         </section>
         <section class="card pad">
-          <div class="li-top"><span class="label">Vehicle</span>${veh ? `<a class="small" href="#/vehicle/${veh.id}" style="font-weight:600">History</a>` : ''}</div>
-          <div style="font-weight:600;font-size:16px;margin-top:6px">${esc(vehLabel(veh) || 'No vehicle')}</div>
-          <div class="small muted" style="line-height:1.6">${veh ? esc([veh.vin && 'VIN ' + veh.vin, veh.plate && 'Plate ' + veh.plate].filter(Boolean).join(' · ')) : ''}</div>
+          <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px">
+            <div class="field"><label for="f_date">Date</label><input class="input" type="date" id="f_date" data-f="date" value="${esc(inv.date)}"></div>
+            <div class="field"><label for="f_min">${ODO()} in ${tip(`The ${ODO().toLowerCase()} reading when the vehicle came in. It’s printed on the invoice and used for service reminders.`)}</label><input class="input" id="f_min" data-f="mileage_in" inputmode="numeric" value="${esc(inv.mileage_in)}" placeholder="${DU()}"></div>
+            <div class="field"><label for="f_mout">${ODO()} out</label><input class="input" id="f_mout" data-f="mileage_out" inputmode="numeric" value="${esc(inv.mileage_out)}" placeholder="Optional"></div>
+            <div class="field"><label for="f_tech">Technician</label><input class="input" id="f_tech" data-f="tech" value="${esc(inv.tech)}" placeholder="Who did the work"></div>
+          </div>
+          <div class="field" style="margin-top:12px"><label for="f_concern">What the customer said ${tip('The customer’s complaint or request, in their words — e.g. “grinding noise when braking”. It’s printed on the invoice.')}</label><textarea class="input" id="f_concern" data-f="concern" rows="2" placeholder="e.g. Grinding noise when braking">${esc(inv.concern)}</textarea></div>
+          <details class="more" style="margin-top:10px"><summary>Tax for this job (${esc([inv.tax1_label || 'Tax', inv.tax2_label].filter(Boolean).join(' + '))})</summary>
+          <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:10px">
+            <div class="field"><label for="f_tax">${esc(inv.tax1_label || 'Tax')} %</label><input class="input" id="f_tax" data-f="tax_rate" inputmode="decimal" value="${esc(inv.tax_rate)}"></div>
+            ${inv.tax2_label || Number(inv.tax2_rate) ? `<div class="field"><label for="f_tax2">${esc(inv.tax2_label || 'Tax 2')} %</label><input class="input" id="f_tax2" data-f="tax2_rate" inputmode="decimal" value="${esc(inv.tax2_rate)}"></div>` : ''}
+          </div><div class="hint" style="margin-top:6px">Only change this if this customer is taxed differently (for example, tax-exempt).</div></details>
         </section>
+        <section class="card" id="workCard">
+          <div class="card-head"><h2>Work and parts ${tip(`<b>Service</b>: a flat-rate job at one price (like an oil change package).<br><b>${LAB()}</b>: hours × your hourly rate.<br><b>Part</b>: parts and supplies.<br><b>Fee</b>: shop supplies, disposal and similar.<br><br>“Your cost” is never printed — it’s only used to show your profit.`)}</h2><span class="small muted" id="lineCount"></span></div>
+          <div class="lines" id="itemRows"></div>
+          <div class="add-bar" id="addBar">
+            <button class="btn primary-soft" data-add="service">+ Service</button><button class="btn" data-add="labor">+ ${LAB()}</button><button class="btn" data-add="part">+ Part</button><button class="btn" data-add="fee">+ Fee</button>
+          </div>
+        </section>
+        <section class="card pad stack" style="gap:12px">
+          <div class="field"><label for="f_nc">Notes to the customer ${tip('Printed on the invoice — for example recommendations for next time, or warranty notes.')}</label><textarea class="input" id="f_nc" data-f="notes_customer" rows="3" placeholder="e.g. Rear brakes at 4 mm — recommend replacing within 6 months">${esc(inv.notes_customer)}</textarea></div>
+          <div class="field"><label for="f_ni">Private notes ${tip('Only you see these. They’re never printed or sent.')}</label><textarea class="input" id="f_ni" data-f="notes_internal" rows="2">${esc(inv.notes_internal)}</textarea></div>
+        </section>
+        <section class="card" id="photoBox"></section>
+        <section class="card" id="inspBox"></section>
+        ${!isDone() ? '<div class="danger-zone"><button class="btn sm danger" id="del">Delete this repair order</button></div>' : ''}
       </div>
-      <section class="card pad">
-        <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px">
-          <div class="field"><label for="f_date">Date</label><input class="input" type="date" id="f_date" data-f="date" value="${esc(inv.date)}"></div>
-          <div class="field"><label for="f_min">${ODO()} in</label><input class="input" id="f_min" data-f="mileage_in" inputmode="numeric" value="${esc(inv.mileage_in)}"></div>
-          <div class="field"><label for="f_mout">${ODO()} out</label><input class="input" id="f_mout" data-f="mileage_out" inputmode="numeric" value="${esc(inv.mileage_out)}"></div>
-          <div class="field"><label for="f_tech">Technician</label><input class="input" id="f_tech" data-f="tech" value="${esc(inv.tech)}"></div>
-        </div>
-        <details class="more" style="margin-top:10px"><summary>Tax for this order (${esc([inv.tax1_label || 'Tax', inv.tax2_label].filter(Boolean).join(' + '))})</summary>
-        <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:10px">
-          <div class="field"><label for="f_tax">${esc(inv.tax1_label || 'Tax')} %</label><input class="input" id="f_tax" data-f="tax_rate" inputmode="decimal" value="${esc(inv.tax_rate)}"></div>
-          ${inv.tax2_label || Number(inv.tax2_rate) ? `<div class="field"><label for="f_tax2">${esc(inv.tax2_label || 'Tax 2')} %</label><input class="input" id="f_tax2" data-f="tax2_rate" inputmode="decimal" value="${esc(inv.tax2_rate)}"></div>` : ''}
-        </div><div class="hint" style="margin-top:6px">Only change this if this customer is taxed differently.</div></details>
-        <div class="field" style="margin-top:12px"><label for="f_concern">Customer concern</label><textarea class="input" id="f_concern" data-f="concern" rows="2">${esc(inv.concern)}</textarea></div>
-      </section>
-      <section class="card">
-        <div class="card-head"><h2>Work and parts</h2>
-          <div class="row" style="gap:8px">
-            <button class="btn sm primary-soft" data-add="service">+ Service</button><button class="btn sm" data-add="labor">+ ${LAB()}</button><button class="btn sm" data-add="part">+ Part</button><button class="btn sm" data-add="fee">+ Fee</button>
-          </div></div>
-        <div class="table-wrap"><table class="items" style="min-width:920px">
-          <thead><tr><th style="width:118px">Type</th><th>Description</th><th style="width:150px">Part # / includes</th><th class="r" style="width:96px">Qty / Hrs</th><th class="r" style="width:110px">Rate</th><th class="r" style="width:100px" title="Your cost per unit or per hour (not printed)">Cost</th><th class="c" style="width:56px">Tax</th><th class="r" style="width:110px">Amount</th><th style="width:44px"><span class="sr">Remove</span></th></tr></thead>
-          <tbody id="itemRows"></tbody></table></div>
-      </section>
-      <div class="row">
-        <section class="card pad stack" style="flex:2 1 360px;gap:12px">
-          <div class="field"><label for="f_nc">Notes to customer (printed)</label><textarea class="input" id="f_nc" data-f="notes_customer" rows="3">${esc(inv.notes_customer)}</textarea></div>
-          <div class="field"><label for="f_ni">Internal notes (not printed)</label><textarea class="input" id="f_ni" data-f="notes_internal" rows="2">${esc(inv.notes_internal)}</textarea></div>
-        </section>
-        <section class="card pad" style="flex:1 1 320px">
+      <aside class="ro-side">
+        <section class="card pad">
+          <div class="label" style="margin-bottom:10px">Totals</div>
           <div class="totals" id="totals"></div>
-          <div style="margin-top:16px"><div class="label" style="margin-bottom:8px">Payments</div><div id="payList" class="stack small" style="gap:6px"></div>
-            <button class="btn dark" id="addPay" style="width:100%;margin-top:10px">Record payment</button></div>
+          <div style="margin-top:18px"><div class="label" style="margin-bottom:8px">Payments ${tip('Record each payment as it comes in — a deposit, then the rest. The invoice shows Paid, Partly paid or Not paid by itself.')}</div><div id="payList" class="stack small" style="gap:6px"></div>
+            <button class="btn dark block" id="addPay" style="margin-top:10px">Record payment</button></div>
         </section>
-      </div>
-      <section class="card" id="photoBox"></section>
-      <section class="card" id="inspBox"></section>
-      ${inv.status !== 'completed' ? '<div style="text-align:right"><button class="btn sm danger" id="del">Delete this repair order</button></div>' : ''}
-    </div>`;
+      </aside>
+    </div>
+    <div class="action-bar" id="actionBar"><div class="ab-tot"><strong id="abTotal"></strong><small id="abBal"></small></div><button class="btn primary" id="abNext">${esc(ns.btn)}</button></div>`;
+    document.body.classList.add('has-action-bar');
     drawItems(); drawTotals(); drawPayments();
     drawInspection($('#inspBox'), inv, true, line => { inv.items.push(line); markDirty(); drawItems(); drawTotals(); toast('Added to work and parts'); });
     drawPhotos($('#photoBox'), inv, true);
-    $('#sendBtn').addEventListener('click', () => { if (dirty) return toast('Save your changes first'); sendDialog(inv); });
+    $('#sendBtn').addEventListener('click', openSend);
     $$('[data-f]').forEach(el => el.addEventListener('input', () => { inv[el.dataset.f] = el.value; markDirty(); if (el.dataset.f === 'tax_rate' || el.dataset.f === 'tax2_rate') drawTotals(); }));
-    // Moving a job along is a deliberate step, so it's saved right away (with any other edits on the page).
-    $$('[data-status]').forEach(b => b.addEventListener('click', async () => {
-      if (inv.status === b.dataset.status) return;
-      inv.status = b.dataset.status; markDirty(); draw(); markDirty();
-      try { await save(true); toast(inv.status === 'completed' ? `Invoice #${inv.number} is ready` : `Moved to ${b.textContent.replace(/^\d+\s*/, '')}`); draw(); }
-      catch (err) { toast(err.message); }
-    }));
+    $$('[data-status]').forEach(b => b.addEventListener('click', () => moveTo(b.dataset.status)));
+    const doNext = () => { if (ns.go) moveTo(ns.go); else if (ns.act === 'pay') paymentForm(); else if (ns.act === 'print') location.hash = `#/invoice/${inv.id}/print`; };
+    $('#nextBtn').addEventListener('click', doNext);
+    $('#abNext').addEventListener('click', doNext);
+    $('#nextAlt')?.addEventListener('click', openSend);
     $$('[data-add]').forEach(b => b.addEventListener('click', () => b.dataset.add === 'service' ? pickService() : addItem(b.dataset.add)));
-    $('#save').addEventListener('click', save);
+    $('#save').addEventListener('click', () => save(false).catch(err => toast(err.message)));
     $('#del')?.addEventListener('click', async () => {
       if (!confirm(`Delete repair order #${inv.number}? This can’t be undone.`)) return;
-      await api('/invoices/' + inv.id, { method: 'DELETE' }); dirty = false; toast('Deleted'); location.hash = '#/orders';
+      clearTimeout(saveTimer); dirty = false;
+      await api('/invoices/' + inv.id, { method: 'DELETE' }); toast('Repair order deleted'); location.hash = '#/orders';
     });
     $('#addPay').addEventListener('click', paymentForm);
+    saveState('ok', 'All changes saved');
+    window.__tourCheck?.();
   };
-  const markDirty = () => { dirty = true; const d = $('#dirtyMark'); if (d) d.textContent = 'Unsaved changes'; };
+  // Moving a job along is a deliberate step, so it's saved right away (with any other edits on the page).
+  const moveTo = async status => {
+    if (inv.status === status) return;
+    if (status === 'completed' && !inv.items.length && !confirm('This job has no work or parts on it. Make it an invoice anyway?')) return;
+    const was = inv.status;
+    inv.status = status; markDirty();
+    try { await save(true); toast(status === 'completed' ? `Invoice #${inv.number} is ready` : `Moved to “${STEP_LABEL[status]}”`); draw(); }
+    catch (err) { inv.status = was; toast(err.message); draw(); }
+  };
+  const openSend = async () => { try { if (dirty) await save(true); sendDialog(inv); } catch (err) { toast(err.message); } };
+  // Changes save by themselves a moment after you stop typing.
+  const markDirty = () => {
+    dirty = true; changeGen++;
+    saveState('busy', 'Saving…');
+    clearTimeout(saveTimer); saveTimer = setTimeout(() => save(true).catch(err => saveState('err', 'Not saved — ' + err.message)), 1200);
+  };
+  const labels = it => it.type === 'labor' ? ['Hours', `Rate / hr`] : it.type === 'fee' ? ['Qty', 'Amount'] : it.type === 'service' ? ['Qty', 'Price'] : ['Qty', 'Price each'];
   const drawItems = () => {
-    $('#itemRows').innerHTML = inv.items.length ? inv.items.map((it, i) => `
-      <tr data-i="${i}">
-        <td data-label="Type"><select class="input" data-k="type" aria-label="Type">${['service', 'labor', 'part', 'fee'].map(t => `<option value="${t}" ${it.type === t ? 'selected' : ''}>${t === 'labor' ? LAB() : t[0].toUpperCase() + t.slice(1)}</option>`).join('')}</select></td>
-        <td data-label="Description"><input class="input" data-k="description" aria-label="Description" value="${esc(it.description)}"></td>
-        <td data-label="${it.type === 'service' ? 'Includes' : 'Part #'}"><input class="input" data-k="part_no" aria-label="${it.type === 'service' ? 'What the service includes' : 'Part number'}" placeholder="${it.type === 'service' ? 'What’s included' : ''}" value="${esc(it.part_no)}"></td>
-        <td data-label="Qty / hrs"><input class="input num" data-k="qty" aria-label="Quantity or hours" inputmode="decimal" value="${esc(it.qty)}"></td>
-        <td data-label="Rate"><input class="input num" data-k="rate" aria-label="Rate" inputmode="decimal" value="${esc(it.rate)}"></td>
-        <td data-label="Cost"><input class="input num" data-k="cost" aria-label="Your cost" inputmode="decimal" value="${esc(it.cost || '')}" placeholder="0" style="color:var(--muted)"></td>
-        <td class="c" data-label="Tax"><input type="checkbox" data-k="taxable" aria-label="Taxable" ${it.taxable ? 'checked' : ''} style="width:20px;height:20px"></td>
-        <td class="r" data-amt data-label="Amount" style="font-weight:600">${money(it.qty * it.rate)}</td>
-        <td><button class="btn sm" data-rm aria-label="Remove line" title="Remove">✕</button></td>
-      </tr>`).join('') : '<tr><td colspan="9" class="empty">Nothing added yet. Use the buttons above to add a flat-rate service, ' + LAB().toLowerCase() + ', parts or fees.</td></tr>';
-    $$('#itemRows tr[data-i]').forEach(tr => {
-      const it = inv.items[tr.dataset.i];
-      $$('[data-k]', tr).forEach(el => el.addEventListener(el.type === 'checkbox' || el.tagName === 'SELECT' ? 'change' : 'input', () => {
+    $('#lineCount').textContent = inv.items.length ? `${inv.items.length} line${inv.items.length === 1 ? '' : 's'}` : '';
+    $('#itemRows').innerHTML = inv.items.length ? inv.items.map((it, i) => {
+      const [qL, rL] = labels(it);
+      return `<div class="line" data-i="${i}">
+        <div class="l-type"><select class="input" data-k="type" aria-label="Type of line">${['service', 'labor', 'part', 'fee'].map(t => `<option value="${t}" ${it.type === t ? 'selected' : ''}>${t === 'labor' ? LAB() : t[0].toUpperCase() + t.slice(1)}</option>`).join('')}</select></div>
+        <div class="l-desc"><input class="input" data-k="description" aria-label="Description" value="${esc(it.description)}" placeholder="${it.type === 'part' ? 'Part name, e.g. Front brake pads' : it.type === 'labor' ? 'Work done, e.g. Replace front pads and rotors' : it.type === 'fee' ? 'e.g. Shop supplies' : 'Service name'}"></div>
+        <div class="l-amt" data-amt>${money((Number(it.qty) || 0) * (Number(it.rate) || 0))}</div>
+        <div class="l-rm"><button class="btn sm ghost" data-rm aria-label="Remove this line" title="Remove">✕</button></div>
+        <div class="l-more">
+          <div class="field f-part"><label>${it.type === 'service' ? 'What’s included' : 'Part #'}</label><input class="input" data-k="part_no" aria-label="${it.type === 'service' ? 'What the service includes' : 'Part number'}" value="${esc(it.part_no)}" placeholder="Optional"></div>
+          <div class="field"><label>${qL}</label><input class="input num" data-k="qty" aria-label="${qL}" inputmode="decimal" value="${esc(it.qty)}"></div>
+          <div class="field"><label>${rL}</label><input class="input num" data-k="rate" aria-label="${rL}" inputmode="decimal" value="${esc(it.rate)}"></div>
+          <div class="field"><label>Your cost</label><input class="input num" data-k="cost" aria-label="Your cost (not printed)" inputmode="decimal" value="${esc(it.cost || '')}" placeholder="0" style="color:var(--muted)"></div>
+          <label class="l-tax"><input type="checkbox" data-k="taxable" ${it.taxable ? 'checked' : ''}> Taxed</label>
+        </div></div>`;
+    }).join('') : `<div class="empty-state">${svgI('box')}<strong>Nothing added yet</strong><span>Use the buttons below to add a flat-rate service, ${LAB().toLowerCase()}, parts or fees.</span></div>`;
+    $$('#itemRows .line[data-i]').forEach(row => {
+      const it = inv.items[row.dataset.i];
+      $$('[data-k]', row).forEach(el => el.addEventListener(el.type === 'checkbox' || el.tagName === 'SELECT' ? 'change' : 'input', () => {
         const k = el.dataset.k;
         it[k] = el.type === 'checkbox' ? el.checked : el.value;
-        if (k === 'type' && it.type === 'labor') { it.taxable = SETTINGS.labor_taxable === '1'; $('[data-k=taxable]', tr).checked = it.taxable; }
+        if (k === 'type' && it.type === 'labor') { it.taxable = SETTINGS.labor_taxable === '1'; if (!Number(it.rate)) it.rate = Number(SETTINGS.labor_rate) || 0; }
         if (k === 'type') { markDirty(); drawItems(); drawTotals(); return; }
         // Typing a part's cost fills in the price using your default markup, until you type a price yourself.
         if (k === 'cost' && it.type === 'part' && (it.autoRate || !Number(it.rate))) {
           it.autoRate = true; it.rate = r2((Number(it.cost) || 0) * (1 + (Number(SETTINGS.parts_markup) || 0) / 100));
-          $('[data-k=rate]', tr).value = it.rate || '';
+          $('[data-k=rate]', row).value = it.rate || '';
         }
         if (k === 'rate') it.autoRate = false;
-        $('[data-amt]', tr).textContent = money((Number(it.qty) || 0) * (Number(it.rate) || 0));
+        $('[data-amt]', row).textContent = money((Number(it.qty) || 0) * (Number(it.rate) || 0));
         markDirty(); drawTotals();
       }));
-      $('[data-rm]', tr).addEventListener('click', () => { inv.items.splice(tr.dataset.i, 1); markDirty(); drawItems(); drawTotals(); });
+      $('[data-rm]', row).addEventListener('click', () => { inv.items.splice(row.dataset.i, 1); markDirty(); drawItems(); drawTotals(); });
     });
   };
   const addItem = type => {
@@ -618,12 +705,14 @@ async function renderInvoice(id) {
     if (type === 'labor') { it.rate = Number(SETTINGS.labor_rate) || 0; it.taxable = SETTINGS.labor_taxable === '1'; it.cost = Number(SETTINGS.labor_cost_rate) || 0; }
     if (type === 'fee') it.description = SETTINGS.shop_fee_label || 'Shop fee';
     inv.items.push(it); markDirty(); drawItems(); drawTotals();
-    const rows = $$('#itemRows tr[data-i]'); $('[data-k=description]', rows[rows.length - 1])?.focus();
+    const rows = $$('#itemRows .line[data-i]'); const last = rows[rows.length - 1];
+    const f = type === 'fee' ? $('[data-k=rate]', last) : $('[data-k=description]', last);
+    f?.focus(); last?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   };
   const pickService = () => {
     const list = flatServices();
     modal(`<h2 style="margin:0 0 4px">Add a service</h2>
-      <p class="small muted" style="margin:0 0 12px">Flat-rate jobs at one set price. ${list.length ? 'Tap one to add it.' : 'You haven’t saved any yet.'}</p>
+      <p class="small muted" style="margin:0 0 12px">Flat-rate jobs at one set price. ${list.length ? 'Tap one to add it.' : 'You haven’t saved any yet — add a one-off service, or save your common ones in Settings → Flat-rate services.'}</p>
       ${list.length > 6 ? '<input class="input" id="svcFind" placeholder="Search your services" style="margin-bottom:10px">' : ''}
       <div class="svc-list" id="svcList">${list.map((x, i) => `<button type="button" class="svc-pick" data-i="${i}"><span><strong>${esc(x.name)}</strong>${x.details ? `<span>${esc(x.details)}</span>` : ''}</span><b>${money(x.price)}</b></button>`).join('')}</div>
       <div class="row" style="gap:8px;margin-top:14px;justify-content:space-between">
@@ -638,7 +727,7 @@ async function renderInvoice(id) {
       });
       $('#svcFind', m)?.addEventListener('input', e => { const q = e.target.value.toLowerCase(); $$('.svc-pick', m).forEach((b, i) => { b.hidden = !(list[i].name + ' ' + (list[i].details || '')).toLowerCase().includes(q); }); });
       $('#svcCustom', m).onclick = () => { close(); addItem('service'); };
-      $('#svcManage', m)?.addEventListener('click', e => { if (dirty && !confirm('Leave this order without saving your changes?')) { e.preventDefault(); return; } close(); });
+      $('#svcManage', m)?.addEventListener('click', async e => { e.preventDefault(); close(); try { if (dirty) await save(true); } catch {} location.hash = '#/settings/services'; });
     });
   };
   const drawTotals = () => {
@@ -647,37 +736,39 @@ async function renderInvoice(id) {
       ${t.services ? `<div><span class="muted">Services</span><span>${money(t.services)}</span></div>` : ''}
       <div><span class="muted">${LAB()}</span><span>${money(t.labor)}</span></div>
       <div><span class="muted">Parts</span><span>${money(t.parts)}</span></div>
-      <div><span class="muted">Fees</span><span>${money(t.fees)}</span></div>
+      ${t.fees ? `<div><span class="muted">Fees</span><span>${money(t.fees)}</span></div>` : ''}
       ${taxLines(inv, t)}
       <div class="grand"><span>Total</span><span>${money(t.total)}</span></div>
       <div><span class="muted">Paid</span><span>${money(t.paid)}</span></div>
-      <div style="font-weight:700;color:${t.balance > 0 ? 'var(--bad)' : 'var(--ok)'}"><span>Balance due</span><span>${money(t.balance)}</span></div>
+      <div style="font-weight:800;color:${t.balance > 0 ? 'var(--bad)' : 'var(--ok)'}"><span>Still owing</span><span>${money(t.balance)}</span></div>
       <div style="border-top:1px dashed var(--line);padding-top:8px;margin-top:2px" title="Not shown to customers"><span class="muted">Your cost</span><span>${money(t.cost)}</span></div>
-      <div style="font-weight:700"><span>Gross profit</span><span style="color:${t.profit < 0 ? 'var(--bad)' : 'var(--ok)'}">${money(t.profit)} · ${t.margin}%</span></div>`;
+      <div style="font-weight:700"><span>Profit ${tip('Total (before tax) minus “Your cost” on each line. Customers never see this. Enter part costs to make it accurate.')}</span><span style="color:${t.profit < 0 ? 'var(--bad)' : 'var(--ok)'}">${money(t.profit)} · ${t.margin}%</span></div>`;
+    const abT = $('#abTotal'), abB = $('#abBal');
+    if (abT) { abT.textContent = money(t.total); abB.textContent = isDone() ? (t.balance > 0 ? `${money(t.balance)} still owing` : 'Paid in full') : `${inv.items.length} line${inv.items.length === 1 ? '' : 's'} · ${STEP_LABEL[inv.status]}`; }
   };
   const drawPayments = () => {
     $('#payList').innerHTML = inv.payments.length ? inv.payments.map(p => `
-      <div class="li-top" style="border:1px solid var(--line);border-radius:8px;padding:6px 10px">
+      <div class="pay-row">
         <span>${fmtDate(p.date)} · ${esc(p.method)}${p.note ? ' · ' + esc(p.note) : ''}</span>
-        <span style="display:flex;gap:8px;align-items:center"><strong>${money(p.amount)}</strong><button class="btn sm" data-pdel="${p.id}" aria-label="Remove payment">✕</button></span>
+        <span style="display:flex;gap:8px;align-items:center"><strong>${money(p.amount)}</strong><button class="btn sm ghost" data-pdel="${p.id}" aria-label="Remove payment">✕</button></span>
       </div>`).join('') : '<div class="muted">No payments yet.</div>';
     $$('[data-pdel]').forEach(b => b.addEventListener('click', async () => {
       if (!confirm('Remove this payment?')) return;
-      const r = await api('/payments/' + b.dataset.pdel, { method: 'DELETE' }); inv.payments = r.payments; drawPayments(); drawTotals();
+      const r = await api('/payments/' + b.dataset.pdel, { method: 'DELETE' }); inv.payments = r.payments; drawPayments(); drawTotals(); draw();
     }));
   };
   const paymentForm = () => {
     const bal = calcTotals(inv).balance;
     modal(`
       <h2>Record payment</h2>
-      ${dirty ? '<div class="banner">Your unsaved changes will be saved first.</div>' : ''}
       <form id="pf" class="stack" style="gap:12px">
         <div class="grid2" style="gap:12px">
           <div class="field"><label for="pa">Amount</label><input class="input" id="pa" name="amount" inputmode="decimal" value="${bal > 0 ? bal.toFixed(2) : ''}" required></div>
-          <div class="field"><label for="pm">Method</label><select class="input" id="pm" name="method">${(SETTINGS.country === 'CA' ? ['Cash', 'Debit', 'Credit card', 'e-Transfer', 'Cheque', 'Other'] : ['Cash', 'Credit card', 'Debit card', 'Check', 'Zelle', 'Other']).map(x => `<option>${x}</option>`).join('')}</select></div>
+          <div class="field"><label for="pm">How they paid</label><select class="input" id="pm" name="method">${(SETTINGS.country === 'CA' ? ['Cash', 'Debit', 'Credit card', 'e-Transfer', 'Cheque', 'Other'] : ['Cash', 'Credit card', 'Debit card', 'Check', 'Zelle', 'Other']).map(x => `<option>${x}</option>`).join('')}</select></div>
           <div class="field"><label for="pd">Date</label><input class="input" type="date" id="pd" name="date" value="${todayStr()}"></div>
-          <div class="field"><label for="pn">Note (e.g. last 4 digits or ${SETTINGS.country === 'CA' ? 'cheque' : 'check'} #)</label><input class="input" id="pn" name="note"></div>
+          <div class="field"><label for="pn">Note (optional)</label><input class="input" id="pn" name="note" placeholder="e.g. last 4 digits or ${SETTINGS.country === 'CA' ? 'cheque' : 'check'} #"></div>
         </div>
+        <div class="hint">${bal > 0 ? `${money(bal)} is still owing. Change the amount for a deposit or a part payment.` : 'This invoice is already paid in full.'}</div>
         <div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Save payment</button></div>
       </form>`, (m, close) => {
       $('[data-close]', m).onclick = close;
@@ -686,26 +777,38 @@ async function renderInvoice(id) {
         try {
           if (dirty) await save(true);
           const r = await api(`/invoices/${inv.id}/payments`, { method: 'POST', body: Object.fromEntries(new FormData(e.target)) });
-          inv.payments = r.payments; close(); drawPayments(); drawTotals(); toast('Payment recorded');
+          inv.payments = r.payments; close(); toast('Payment recorded'); draw();
         } catch (err) { toast(err.message); }
       };
     });
   };
   async function save(quiet) {
+    clearTimeout(saveTimer);
+    if (saving) { await saving.catch(() => {}); if (!dirty) return; }
+    const gen = changeGen;
+    const sent = inv.items.slice();
     const body = {
       status: inv.status, date: inv.date, mileage_in: inv.mileage_in, mileage_out: inv.mileage_out, tech: inv.tech,
       tax_rate: inv.tax_rate, tax2_rate: inv.tax2_rate, concern: inv.concern, notes_customer: inv.notes_customer, notes_internal: inv.notes_internal,
-      items: inv.items.map(it => ({ ...it, taxable: !!it.taxable }))
+      items: sent.map(it => ({ ...it, taxable: !!it.taxable }))
     };
-    const r = await api('/invoices/' + inv.id, { method: 'PUT', body });
-    Object.assign(inv, r); dirty = false;
-    const d = $('#dirtyMark'); if (d) d.textContent = 'Saved';
-    if (!quiet) toast('Saved');
+    saveState('busy', 'Saving…');
+    saving = api('/invoices/' + inv.id, { method: 'PUT', body });
+    try {
+      const r = await saving;
+      // Keep the lines being edited on screen; just give them the ids the server assigned.
+      (r.items || []).forEach((x, i) => { if (sent[i]) { sent[i].uid = x.uid; sent[i].id = x.id; } });
+      const { items, ...rest } = r; Object.assign(inv, rest);
+      if (gen === changeGen) { dirty = false; saveState('ok', 'All changes saved'); }
+      else { saveTimer = setTimeout(() => save(true).catch(() => {}), 600); }
+      if (!quiet) toast('Saved');
+    } catch (err) { saveState('err', 'Not saved — ' + err.message); throw err; }
+    finally { saving = null; }
   }
   inv.items = inv.items.map(it => ({ ...it, taxable: !!it.taxable }));
   openOrderSave = () => (dirty ? save(true) : null);
   draw();
-  document.onkeydown = e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && $('#save')) { e.preventDefault(); save(); } };
+  document.onkeydown = e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && $('#save')) { e.preventDefault(); save(false).catch(err => toast(err.message)); } };
 }
 
 /* View-only invoice (phones / remote devices without edit rights) */
@@ -1051,19 +1154,25 @@ function wireStyleCard() {
 /* ---------------- customers & vehicles ---------------- */
 async function renderCustomers() {
   view.innerHTML = `
-  <div class="page-head"><h1>Customers</h1>
-    <form class="search" id="cs" role="search"><span class="sr">Search</span><input type="search" name="q" placeholder="Search name, phone or email" aria-label="Search customers" autocomplete="off"></form>
-    ${ME.canEdit ? '<button class="btn primary" id="addC">+ New customer</button>' : ''}</div>
+  <div class="page-head"><h1>Customers ${tip('Everyone you’ve worked for, with their vehicles and history. Customers are also added for you when you start a repair order.')}</h1>
+    ${ME.canEdit ? `<button class="btn primary" id="addC">${svgI('plus')}New customer</button>` : ''}</div>
+  <form class="search" id="cs" role="search" style="margin-bottom:14px"><span class="sr">Search</span><input type="search" name="q" placeholder="Search name, phone or email" aria-label="Search customers" autocomplete="off"></form>
   <div class="small muted" id="cSummary" style="margin-bottom:8px"></div>
   <section class="card" id="cbox"></section>
-  <div style="text-align:center;margin-top:12px"><button class="btn" id="cmore" hidden>Show more</button></div>`;
+  <div style="text-align:center;margin-top:14px"><button class="btn" id="cmore" hidden>Show more</button></div>`;
   let rows = [], q = '';
+  const initials = n => String(n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('') || '?';
   const load = async (append = false) => {
     const d = await api(`/customers?q=${encodeURIComponent(q)}&limit=100&offset=${append ? rows.length : 0}`);
     rows = append ? rows.concat(d.rows) : d.rows;
-    $('#cbox').innerHTML = rows.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Phone</th><th class="hide-sm">Email</th><th class="r hide-sm">Vehicles</th><th class="r">Visits</th><th class="hide-sm">Last visit</th></tr></thead><tbody>
-      ${rows.map(c => `<tr class="click" data-href="#/customer/${c.id}"><td><a href="#/customer/${c.id}" style="color:inherit;font-weight:600;text-decoration:none">${esc(c.name)}</a></td><td>${esc(c.phone)}</td><td class="muted hide-sm">${esc(c.email)}</td><td class="r hide-sm">${c.vehicle_count}</td><td class="r">${c.invoice_count}</td><td class="muted hide-sm">${c.last_visit ? fmtDate(c.last_visit) : '—'}</td></tr>`).join('')}
-      </tbody></table></div>` : `<div class="empty">${q ? `No customers match “${esc(q)}”.` : 'No customers yet. Click “New customer” to add one.'}</div>`;
+    $('#cbox').innerHTML = rows.length ? `<div class="rows-head cust"><span>Name</span><span>Phone</span><span>Email</span><span class="r">Visits</span><span class="r">Last visit</span></div>
+      <div class="rows">${rows.map(c => `<a class="row-item cust" href="#/customer/${c.id}">
+        <span class="ri-main who"><span class="avatar" aria-hidden="true">${esc(initials(c.name))}</span><span style="min-width:0"><strong style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.name)}</strong><small class="show-sm">${esc(c.phone || c.email || '')}</small></span></span>
+        <span class="ri-sub hide-sm">${esc(c.phone || '—')}</span>
+        <span class="ri-sub ri-x">${esc(c.email || '—')}</span>
+        <span class="ri-amt" style="font-weight:600">${c.invoice_count || 0}<small class="show-sm" style="color:var(--muted)">visit${c.invoice_count === 1 ? "" : "s"}</small></span>
+        <span class="ri-st muted small">${c.last_visit ? fmtDate(c.last_visit) : '—'}</span></a>`).join('')}</div>`
+      : `<div class="empty-state">${svgI('customers')}<strong>${q ? `No customers match “${esc(q)}”` : 'No customers yet'}</strong><span>${q ? 'Check the spelling, or search by phone number.' : 'Tap “New customer”, or just start a repair order and add them there.'}</span></div>`;
     $('#cSummary').textContent = d.total ? `${d.total.toLocaleString()} customer${d.total === 1 ? '' : 's'}${d.total > rows.length ? ` · showing ${rows.length}` : ''}` : '';
     $('#cmore').hidden = rows.length >= d.total;
   };
@@ -1076,20 +1185,21 @@ async function renderCustomers() {
 
 async function renderCustomer(id) {
   const c = await api('/customers/' + id);
+  setTitle(c.name);
   view.innerHTML = `
-  <div class="page-head"><a href="#/customers" class="small" style="font-weight:600;text-decoration:none">← Customers</a><h1>${esc(c.name)}</h1>
-    ${ME.canEdit ? '<button class="btn" id="editC">Edit</button><button class="btn primary" id="roC">+ Repair order</button>' : ''}</div>
+  <div class="page-head"><a href="#/customers" class="crumb">← Customers</a><h1>${esc(c.name)}</h1>
+    ${ME.canEdit ? `<button class="btn" id="editC">Edit details</button><button class="btn primary" id="roC">${svgI('plus')}New repair order</button>` : ''}</div>
   <div class="stack">
     <div class="kv">
-      <div><span>Phone</span>${c.phone ? `<a href="tel:${esc(c.phone.replace(/[^\d+]/g, ''))}" style="color:inherit">${esc(c.phone)}</a>` : '—'}</div>
-      <div><span>Email</span>${c.email ? `<a href="mailto:${esc(c.email)}" style="color:inherit">${esc(c.email)}</a>` : '—'}</div>
+      <div><span>Phone</span>${c.phone ? `<a href="tel:${esc(c.phone.replace(/[^\d+]/g, ''))}">${esc(c.phone)}</a>` : '—'}</div>
+      <div><span>Email</span>${c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : '—'}</div>
       <div><span>Visits</span>${c.invoices.length}</div>
-      <div><span>Lifetime spend</span>${money(c.lifetime)}</div>
-      <div><span>Balance owing</span><span style="display:inline;color:${c.balance > 0 ? 'var(--bad)' : 'inherit'};font-size:14px">${money(c.balance)}</span></div>
+      <div><span>Total spent</span>${money(c.lifetime)}</div>
+      <div><span>Still owing</span><span style="display:inline;color:${c.balance > 0 ? 'var(--bad)' : 'inherit'};font-size:15px">${money(c.balance)}</span></div>
     </div>
     ${c.address || c.notes ? `<section class="card pad small" style="line-height:1.7">${c.address ? esc(c.address) : ''}${c.notes ? `${c.address ? '<br>' : ''}<span class="muted">${esc(c.notes)}</span>` : ''}</section>` : ''}
     <section class="card"><div class="card-head"><h2>Vehicles</h2>${ME.canEdit ? '<button class="btn sm" id="addV">+ Add vehicle</button>' : ''}</div>
-      <div style="padding:12px 16px" class="grid">${c.vehicles.map(v => `<a class="list-item" href="#/vehicle/${v.id}"><strong>${esc(vehLabel(v) || 'Vehicle')}</strong><div class="small muted">${esc([v.plate, v.mileage && Number(v.mileage).toLocaleString() + ' ' + DU()].filter(Boolean).join(' · '))}</div></a>`).join('') || '<div class="muted small">No vehicles yet.</div>'}</div></section>
+      <div style="padding:14px 16px" class="grid">${c.vehicles.map(v => `<a class="list-item" href="#/vehicle/${v.id}"><div class="who"><span class="avatar" aria-hidden="true" style="border-radius:10px">${svgI('car').replace('<svg ', '<svg style="width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8" ')}</span><span style="min-width:0"><strong>${esc(vehLabel(v) || 'Vehicle')}</strong><div class="small muted">${esc([v.plate, v.mileage && Number(v.mileage).toLocaleString() + ' ' + DU()].filter(Boolean).join(' · ') || 'No plate')}</div></span></div></a>`).join('') || '<div class="muted small">No vehicles yet. Add one, or add it when you start a repair order.</div>'}</div></section>
     <section class="card"><div class="card-head"><h2>Invoices &amp; repair orders</h2></div>${invoiceTable(c.invoices, 'No history yet.')}</section>
   </div>`;
   $('#editC')?.addEventListener('click', () => customerForm(c, () => router()));
@@ -1099,20 +1209,19 @@ async function renderCustomer(id) {
 
 async function renderVehicle(id) {
   const v = await api('/vehicles/' + id);
+  setTitle(vehLabel(v) || 'Vehicle');
   view.innerHTML = `
-  <div class="page-head"><a href="#/customer/${v.customer.id}" class="small" style="font-weight:600;text-decoration:none">← ${esc(v.customer.name)}</a><h1>${esc(vehLabel(v) || 'Vehicle')}</h1>
-    ${ME.canEdit ? '<button class="btn" id="editV">Edit</button><button class="btn primary" id="roV">+ Repair order</button>' : ''}</div>
+  <div class="page-head"><a href="#/customer/${v.customer.id}" class="crumb">← ${esc(v.customer.name)}</a><h1>${esc(vehLabel(v) || 'Vehicle')}</h1>
+    ${ME.canEdit ? `<button class="btn" id="editV">Edit details</button><button class="btn primary" id="roV">${svgI('plus')}New repair order</button>` : ''}</div>
   <div class="stack">
     <div class="kv">
       <div><span>VIN</span>${esc(v.vin || '—')}</div><div><span>Plate</span>${esc(v.plate || '—')}</div><div><span>Engine</span>${esc(v.engine || '—')}</div>
-      <div><span>Last ${ODO().toLowerCase()} (${DU()})</span>${v.mileage ? Number(v.mileage).toLocaleString() : '—'}</div><div><span>Visits</span>${v.invoices.length}</div><div><span>Lifetime spend</span>${money(v.lifetime)}</div>
+      <div><span>Last ${ODO().toLowerCase()} (${DU()})</span>${v.mileage ? Number(v.mileage).toLocaleString() : '—'}</div><div><span>Visits</span>${v.invoices.length}</div><div><span>Total spent</span>${money(v.lifetime)}</div>
     </div>
-    ${v.reminders?.services?.length ? `<section class="card"><div class="card-head"><h2>Upcoming services</h2><span class="small muted">Est. ${Number(v.reminders.est_mileage || 0).toLocaleString()} ${DU()} now · about ${v.reminders.miles_per_day} ${DU()}/day</span></div>
-      <div style="padding:8px 20px 14px">${v.reminders.services.map(sv => `<div class="li-top" style="padding:8px 0;border-top:1px solid var(--line2)"><span><strong>${esc(sv.name)}</strong> <span class="small muted">· last ${fmtDate(sv.last_date)}${sv.last_mileage ? ' at ' + Number(sv.last_mileage).toLocaleString() + ' ' + DU() : ''}</span></span>${dueBadge(sv)}</div>`).join('')}</div></section>` : ''}
+    ${v.reminders?.services?.length ? `<section class="card"><div class="card-head"><h2>Coming up ${tip('Worked out from when each service was last done here and how much this vehicle is driven. Change the rules in Settings → Service reminder rules.')}</h2><span class="small muted">About ${Number(v.reminders.est_mileage || 0).toLocaleString()} ${DU()} now · ${v.reminders.miles_per_day} ${DU()}/day</span></div>
+      <div style="padding:8px 20px 14px">${v.reminders.services.map(sv => `<div class="li-top" style="padding:9px 0;border-top:1px solid var(--line2)"><span><strong>${esc(sv.name)}</strong> <span class="small muted">· last ${fmtDate(sv.last_date)}${sv.last_mileage ? ', ' + Number(sv.last_mileage).toLocaleString() + ' ' + DU() : ''}</span></span>${dueBadge(sv)}</div>`).join('')}</div></section>` : ''}
     <section class="card"><div class="card-head"><h2>Service history</h2></div>
-      <div style="padding:12px 16px" class="stack">${v.invoices.map(i => `
-        <a class="list-item" href="#/invoice/${i.id}"><div class="li-top"><strong>${fmtDate(i.date)} · #${i.number}</strong><span style="display:flex;gap:8px;align-items:center">${payPill(i)}<strong>${money(i.total)}</strong></span></div>
-        <div class="small muted" style="margin-top:4px">${esc(i.concern || '')}${i.mileage_in ? ' · ' + Number(i.mileage_in).toLocaleString() + ' ' + DU() : ''}</div></a>`).join('') || '<div class="muted small">No service history yet.</div>'}</div></section>
+      ${invoiceTable(v.invoices.map(i => ({ ...i, customer_name: i.concern || 'Visit', vehicle_label: i.mileage_in ? Number(i.mileage_in).toLocaleString() + ' ' + DU() : '' })), 'No service history yet.')}</section>
   </div>`;
   $('#editV')?.addEventListener('click', () => vehicleForm(v, v.customer_id, () => router()));
   $('#roV')?.addEventListener('click', () => createRO(v.customer_id, v.id));
@@ -1488,10 +1597,10 @@ async function setReminders(s) {
   const D = DU() === 'km' ? 'km' : 'miles';
   const rows = String(s.service_intervals || '').split(/\r?\n/).map(l => l.split('|').map(x => x.trim())).filter(p => p[0]);
   const rowHtml = (r = []) => `<div class="ed-row rem">
-      <div class="field"><label>Service</label><input class="input" data-k="0" value="${esc(r[0] || '')}" placeholder="e.g. Oil change"></div>
-      <div class="field"><label>Every (${D})</label><input class="input" data-k="2" value="${esc(r[2] || '')}" inputmode="numeric"></div>
-      <div class="field"><label>or every (months)</label><input class="input" data-k="3" value="${esc(r[3] || '')}" inputmode="numeric"></div>
-      <div class="field wide"><label>Invoice lines that count as this service</label><input class="input" data-k="1" value="${esc(r[1] || '')}" placeholder="Words separated by commas"></div>
+      <div class="field"><label>Service</label><input class="input" aria-label="Service" data-k="0" value="${esc(r[0] || '')}" placeholder="e.g. Oil change"></div>
+      <div class="field"><label>Every (${D})</label><input class="input" aria-label="Every (${D})" data-k="2" value="${esc(r[2] || '')}" inputmode="numeric"></div>
+      <div class="field"><label>or every (months)</label><input class="input" aria-label="or every (months)" data-k="3" value="${esc(r[3] || '')}" inputmode="numeric"></div>
+      <div class="field wide"><label>Invoice lines that count as this service</label><input class="input" aria-label="Invoice lines that count as this service" data-k="1" value="${esc(r[1] || '')}" placeholder="Words separated by commas"></div>
       <button type="button" class="btn sm danger ed-del" aria-label="Remove this service">Remove</button></div>`;
   view.innerHTML = setPage('Service reminder rules', 'The app looks at past invoices to see when each car last had a service here, then lists customers who are due on the reminders page.', `
     <form class="stack" id="remF" style="gap:16px">
@@ -1728,48 +1837,269 @@ async function renderReminders() {
   await load();
 }
 
-/* ---------------- first run ---------------- */
+/* ---------------- help tips ----------------
+   tip('text') puts a small ? next to a label; tapping it explains the thing in plain words. */
+function tip(html) { return `<button type="button" class="tip" data-tip="${esc(html)}" aria-label="What’s this?" aria-expanded="false">?</button>`; }
+(function wireTips() {
+  let open = null;
+  const close = () => { if (!open) return; open.pop.remove(); open.btn.setAttribute('aria-expanded', 'false'); open = null; };
+  document.addEventListener('click', e => {
+    const b = e.target.closest('.tip');
+    if (!b) { if (open && !e.target.closest('.tip-pop')) close(); return; }
+    e.preventDefault(); e.stopPropagation();
+    if (open && open.btn === b) return close();
+    close();
+    const pop = document.createElement('div');
+    pop.className = 'tip-pop'; pop.setAttribute('role', 'tooltip');
+    // Tip text is written by the app itself (never by a customer), with simple <b> and <br> for emphasis.
+    pop.innerHTML = b.dataset.tip.replace(/&lt;(\/?(?:b|br))&gt;/g, '<$1>');
+    document.body.appendChild(pop);
+    const r = b.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
+    const left = Math.max(10, Math.min(window.innerWidth - w - 10, r.left + r.width / 2 - w / 2));
+    const top = r.bottom + 8 + h > window.innerHeight - 10 ? r.top - h - 8 : r.bottom + 8;
+    pop.style.left = left + 'px'; pop.style.top = Math.max(10, top) + 'px';
+    b.setAttribute('aria-expanded', 'true'); open = { btn: b, pop };
+  }, true);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+  // Close on a real scroll, not the small nudge that brings the button into view.
+  let y0 = 0; const _open = () => { y0 = window.scrollY; };
+  document.addEventListener('click', e => { if (e.target.closest('.tip')) _open(); });
+  window.addEventListener('scroll', () => { if (open && Math.abs(window.scrollY - y0) > 60) close(); }, { passive: true });
+  window.addEventListener('hashchange', close);
+})();
+
+/* ---------------- More (phones) ---------------- */
+async function renderMore() {
+  if (!ME.local) return renderRemoteMore();
+  const tile = (href, icon, title, sub) => `<a href="${href}"><span class="q-ico">${svgI(icon)}</span><strong>${title}</strong><small>${sub}</small></a>`;
+  view.innerHTML = `<div class="page-head"><h1>More</h1></div>
+    <div class="more-grid">
+      ${tile('#/customers', 'customers', 'Customers', 'People and their vehicles')}
+      ${tile('#/reminders', 'bell', 'Service reminders', 'Who’s due for service')}
+      ${tile('#/settings', 'settings', 'Settings', 'Shop, prices, sync, backups')}
+      ${tile('#/help', 'help', 'Help & how-to', 'Answers and a guided tour')}
+    </div>
+    <section class="card pad" id="storeBox"></section>
+    <section class="card pad stack" style="gap:10px;margin-top:16px"><h2 class="set-h">Light or dark screen</h2>${themePicker('seg')}</section>`;
+  applyTheme();
+  drawStorage($('#storeBox'));
+}
+
+/* ---------------- where your data lives ---------------- */
+const fmtBytes = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+async function drawStorage(box) {
+  if (!box) return;
+  try {
+    const st = await api('/storage');
+    const c = st.counts;
+    box.innerHTML = `<div class="store-card"><span class="q-ico">${svgI('storage')}</span><div>
+      <strong>Saved on this ${st.device}</strong>
+      <div class="small muted" style="margin-top:4px;line-height:1.6">All ${c.invoices.toLocaleString()} invoice${c.invoices === 1 ? '' : 's'} and repair orders, ${c.customers.toLocaleString()} customer${c.customers === 1 ? '' : 's'}, ${c.vehicles.toLocaleString()} vehicle${c.vehicles === 1 ? '' : 's'} and ${c.photos.toLocaleString()} photo${c.photos === 1 ? '' : 's'} are kept right here (${fmtBytes(st.bytes)}), so the app works with no internet.
+      ${st.path ? `<br>Folder: <span class="addr" style="font-size:12.5px">${esc(st.path)}</span>` : ''}
+      <br>${ME.cloud?.signedIn ? 'Online sync keeps a matching copy on your other devices.' : 'Turn on <a href="#/settings/account">online sync</a> or <a href="#/settings/drive">Google Drive backups</a> to keep a second copy somewhere else.'}</div></div></div>`;
+  } catch { box.remove(); }
+}
+
+/* ---------------- Help & how-to ---------------- */
+const HELP = [
+  ['Getting started', [
+    ['How do I make my first repair order?', `<ol><li>Tap <b>New repair order</b> (top left, or the round <b>+</b> at the bottom on a phone).</li><li>Type the customer’s name or phone. If they’re new, tap <b>+ New customer</b>, then add their vehicle.</li><li>Add the work: <b>+ Service</b> for flat-rate jobs, <b>+ ${LAB()}</b> for hours, <b>+ Part</b> for parts.</li><li>Follow the orange box at the top — it always shows the next step.</li></ol><p>Want it shown on screen? Tap <b>Take the guided tour</b> above.</p>`],
+    ['What’s the difference between a repair order and an invoice?', '<p>A <b>repair order</b> is a job that isn’t finished: an estimate, an approved job, or one being worked on. When you tap <b>Finish &amp; make invoice</b>, it becomes an <b>invoice</b> — the final bill — and moves to the Invoices list.</p>'],
+    ['Do I need to press Save?', '<p>No. Changes on a repair order save by themselves a second after you stop typing — the top of the screen says <b>All changes saved</b>. The Save button is there if you want to be sure.</p>'],
+    ['How do I change my shop name, logo or prices?', '<p>Go to <b>Settings</b>. <b>Shop details &amp; logo</b> has the name, phone, address and logo. <b>Prices &amp; taxes</b> has your hourly rate, parts markup and taxes.</p>']
+  ]],
+  ['Jobs, parts and prices', [
+    ['What do Service, Labour, Part and Fee mean?', `<ul><li><b>Service</b> — a flat-rate job at one price, like an oil change package. Save your common ones in Settings → Flat-rate services.</li><li><b>${LAB()}</b> — hours × your hourly rate.</li><li><b>Part</b> — parts and supplies. Type your cost and the price fills in using your markup.</li><li><b>Fee</b> — shop supplies, disposal and similar.</li></ul>`],
+    ['What is “Your cost”? Will customers see it?', '<p>It’s what you paid for a part (or what an hour of labour costs you). It’s <b>never printed or sent</b>. It’s only used to show your profit.</p>'],
+    ['How do I charge no tax to one customer?', '<p>On the repair order, open <b>Tax for this job</b> and set it to 0. To skip tax on just one line, untick <b>Taxed</b> on that line.</p>'],
+    ['How do I add photos or an inspection?', '<p>On the repair order, scroll to <b>Photos</b> to take or add pictures, and to <b>Inspection</b> to mark each item Good, Soon or Now. Items marked Now can be added to the job in one tap.</p>']
+  ]],
+  ['Payments and sending', [
+    ['How do I record a payment?', '<p>Open the invoice and tap <b>Record payment</b>. The amount owing is filled in; change it for a deposit or a part payment. The invoice shows <b>Paid</b>, <b>Partly paid</b> or <b>Not paid</b> by itself.</p>'],
+    ['How do I see who still owes me?', '<p>Open <b>Invoices</b> and tap <b>Still owing</b>. The Home screen also shows the total owed to you.</p>'],
+    ['How do I print or send an invoice?', `<p>Open it and tap <b>Print or PDF</b>, or <b>Email or text</b>. ${PHONE() ? 'On the phone, texting sends a picture of the invoice from your business number, and email opens your mail app with the PDF attached.' : 'To email straight from the computer, set up email once in Settings → Email &amp; text messages.'}</p>`],
+    ['Can I change how invoices look?', '<p>Yes — Settings → <b>How invoices look</b> has several styles. Your logo and shop details are added automatically.</p>']
+  ]],
+  ['Customers and reminders', [
+    ['How do service reminders work?', '<p>The app remembers when each service (like an oil change) was last done and how much the vehicle is driven, and lists who’s due in <b>Service reminders</b>. Tap <b>Text</b>, <b>Email</b> or <b>Mark called</b>. Change the services and intervals in Settings → Service reminder rules.</p>'],
+    ['How do I find an old invoice?', '<p>Use the search box at the top. You can type a name, phone number, plate, VIN, make or model, or the invoice number.</p>']
+  ]],
+  ['Your data, sync and backups', [
+    ['Where are my invoices kept?', '<p>On this device. Every invoice, customer, vehicle and photo is saved here, so the app works with no internet. The box above shows exactly how much is stored.</p>'],
+    ['How do I keep the computer and phone the same?', '<p>Turn on <b>online sync</b> (Settings → Account &amp; online sync) and sign in with the same shop account on each device. Each one keeps a complete copy and they stay in step over the internet.</p>'],
+    ['How do I back up?', `<p>${PHONE() ? 'Settings → Backups lets you send a backup file to yourself.' : 'The computer saves a backup copy every day by itself (Settings → Backups).'} You can also connect <b>Google Drive</b> (Settings → Google Drive) for a daily backup there, and restore it on any device.</p>`],
+    ['I got a new phone or computer. How do I get everything back?', '<p>Install the app and choose <b>Sign in</b> on the first screen — online sync brings everything over. Or connect Google Drive and use <b>Restore from Google Drive</b>.</p>']
+  ]],
+  ['Something’s not right', [
+    ['It says “Not saved”.', '<p>Check the message next to it. If you’re on a phone, make sure there’s enough storage space. Then tap <b>Save</b>. Nothing you typed is lost while the page is open.</p>'],
+    ['Online sync says it needs attention.', '<p>Open Settings → Account &amp; online sync. It explains the problem in plain words (no internet, wrong password, a Firebase setup step) and has a <b>Sync now</b> button.</p>'],
+    ['I want to practise without messing up real invoices.', `<p>${STANDALONE() ? 'Make a test customer, then delete their repair orders when you’re done.' : 'Turn on <b>Test mode</b> in Settings. You get made-up customers and invoices to practise on, and nothing touches your real records.'}</p>`]
+  ]]
+];
+async function renderHelp() {
+  view.innerHTML = `<div class="page-head"><h1>Help &amp; how-to</h1><div class="sub">Short answers to common questions. Tap a question to open it.</div></div>
+    <div class="help-cards">
+      ${ME.canEdit ? `<button type="button" id="hTour"><strong>${svgI('play').replace('<svg ', '<svg style="width:22px;height:22px;fill:none;stroke:var(--accent);stroke-width:1.9" ')} Take the guided tour</strong><small>We’ll walk you through your first repair order, step by step, on your real screen.</small></button>` : ''}
+      ${ME.local ? `<button type="button" id="hSetup"><strong>Run the setup again</strong><small>Shop details, logo, taxes and rates, one step at a time.</small></button>` : ''}
+      ${ME.local && !STANDALONE() && !ME.testMode ? `<a href="#/settings/test"><strong>Practise in test mode</strong><small>Made-up customers and invoices to try things on. Your real records aren’t touched.</small></a>` : ''}
+    </div>
+    ${ME.local ? '<section class="card pad" id="storeBox" style="margin-bottom:20px"></section>' : ''}
+    <form class="search help-search" id="hq" role="search"><input type="search" placeholder="Search help (e.g. payment, tax, backup)" aria-label="Search help" autocomplete="off"></form>
+    <div id="helpBox">${HELP.map(([group, qs]) => `<div class="help-group"><h2>${group}</h2><div class="card">${qs.map(([q, a]) => `<details class="faq"><summary>${q}</summary><div>${a}</div></details>`).join('')}</div></div>`).join('')}</div>
+    <div class="empty" id="helpNone" hidden>No answers match. Try a simpler word, like “tax” or “payment”.</div>
+    <p class="small muted" style="margin-top:8px">Shop Invoice Manager ${esc(ME.version || '')}</p>`;
+  drawStorage($('#storeBox'));
+  $('#hTour')?.addEventListener('click', () => startTour());
+  $('#hSetup')?.addEventListener('click', () => { location.hash = '#/welcome'; });
+  $('#hq').addEventListener('submit', e => e.preventDefault());
+  $('#hq input').addEventListener('input', e => {
+    const q = e.target.value.trim().toLowerCase();
+    let any = false;
+    $$('.help-group').forEach(g => {
+      let shown = 0;
+      $$('.faq', g).forEach(d => { const hit = !q || d.textContent.toLowerCase().includes(q); d.hidden = !hit; if (hit) shown++; if (q && hit) d.open = true; if (!q) d.open = false; });
+      g.hidden = !shown; if (shown) any = true;
+    });
+    $('#helpNone').hidden = any;
+  });
+}
+
+/* ---------------- guided first repair order ----------------
+   A small coach panel at the bottom says what to tap next and moves on by itself when that step is done. */
+const TOUR_KEY = 'sim_tour';
+const TOUR = [
+  { t: 'Start a repair order', p: () => `Tap <b>New repair order</b>${matchMedia('(max-width:760px)').matches ? ' — the round orange <b>+</b> at the bottom' : ' — the orange button at the top left'}.`, el: () => matchMedia('(max-width:760px)').matches ? '#tabs .tab-new' : '#navNew', done: () => !!$('#roQ') || /#\/invoice\/\d+$/.test(location.hash) },
+  { t: 'Pick the customer', p: () => 'Type the customer’s name or phone and tap them. New customer? Tap <b>+ New customer</b> and fill in their name and vehicle.', el: () => $('#roQ') ? '#roQ' : '', done: () => /#\/invoice\/\d+$/.test(location.hash) },
+  { t: 'Add the work', p: () => `Tap <b>+ ${LAB()}</b> for hours of work, <b>+ Part</b> for parts, or <b>+ Service</b> for a flat-rate job.`, el: () => '#addBar', done: () => $$('#itemRows .line').length > 0, on: /#\/invoice\/\d+$/ },
+  { t: 'Describe it and set the price', p: () => 'Type what was done (or the part name) and the price. The total adds up by itself, and everything saves on its own.', el: () => '#itemRows .line', done: () => $$('#itemRows .line').some(l => $('[data-k=description]', l)?.value.trim() && Number($('[data-k=rate]', l)?.value) > 0), on: /#\/invoice\/\d+$/ },
+  { t: 'Move the job along', p: () => 'The orange box always shows the next step. When the customer says yes, tap <b>Customer approved</b>, then <b>Start work</b>.', el: () => '#nextStep', done: () => !!$('.tracker button.done'), on: /#\/invoice\/\d+$/ },
+  { t: 'Finish the job', p: () => 'When the work is done, tap <b>Finish &amp; make invoice</b>. (You can tap any step in the progress bar to jump there.)', el: () => '#nextStep', done: () => /Invoice #/.test($('.page-head h1')?.textContent || ''), on: /#\/invoice\/\d+$/ },
+  { t: 'Get paid', p: () => 'Tap <b>Record payment</b> when the customer pays. Then use <b>Print or PDF</b> or <b>Email or text</b> to give them a copy.', el: () => matchMedia('(max-width:760px)').matches ? '#abNext' : '#addPay', done: () => $$('#payList .pay-row').length > 0, on: /#\/invoice\/\d+$/ },
+  { t: 'You’re all set!', p: () => 'That’s the whole job, start to finish. Find this tour again any time in <b>Help &amp; how-to</b>.', el: () => '', done: () => false, last: true }
+];
+function startTour() { try { localStorage.setItem(TOUR_KEY, '0'); } catch {} if (!/^#?\/?$/.test(location.hash)) location.hash = '#/'; drawTour(); }
+function endTour() { try { localStorage.removeItem(TOUR_KEY); } catch {} $('#tour')?.remove(); $$('.tour-glow').forEach(x => x.classList.remove('tour-glow')); clearInterval(endTour.t); }
+function tourStep() { try { const v = localStorage.getItem(TOUR_KEY); return v === null ? -1 : Number(v); } catch { return -1; } }
+function drawTour() {
+  let i = tourStep();
+  if (i < 0 || i >= TOUR.length) return;
+  // Skip past steps that are already done (e.g. they were already on a repair order).
+  while (i < TOUR.length - 1 && TOUR[i].done()) i++;
+  try { localStorage.setItem(TOUR_KEY, String(i)); } catch {}
+  const st = TOUR[i];
+  let box = $('#tour');
+  if (!box) { box = document.createElement('div'); box.id = 'tour'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', 'Guided tour'); document.body.appendChild(box); }
+  const away = st.on && !st.on.test(location.hash);
+  box.innerHTML = `<span class="t-step">Guided tour · step ${i + 1} of ${TOUR.length}</span>
+    <div class="progress"><i style="width:${Math.round((i + 1) / TOUR.length * 100)}%"></i></div>
+    <strong>${st.t}</strong><p>${away ? 'Open the repair order you started to carry on (Repair orders → tap it).' : st.p()}</p>
+    <div class="t-actions"><button type="button" id="tourEnd">${st.last ? 'Close' : 'Stop the tour'}</button>${st.last ? '' : '<button type="button" id="tourSkip">Skip this step</button>'}</div>`;
+  $('#tourEnd', box).onclick = endTour;
+  $('#tourSkip', box)?.addEventListener('click', () => { try { localStorage.setItem(TOUR_KEY, String(i + 1)); } catch {} drawTour(); });
+  $$('.tour-glow').forEach(x => x.classList.remove('tour-glow'));
+  const sel = !away && st.el(); const target = sel && $(sel);
+  if (target) target.classList.add('tour-glow');
+  clearInterval(endTour.t);
+  endTour.t = setInterval(() => {
+    if (tourStep() !== i) return;
+    if (st.done()) { try { localStorage.setItem(TOUR_KEY, String(i + 1)); } catch {} drawTour(); return; }
+    // Keep the highlight on the right thing as the page redraws (only when this step points at something).
+    const now = !(st.on && !st.on.test(location.hash)) && st.el();
+    if (now && !$(now)?.classList.contains('tour-glow')) { $$('.tour-glow').forEach(x => x.classList.remove('tour-glow')); $(now)?.classList.add('tour-glow'); }
+  }, 500);
+}
+window.__tourCheck = () => { if (tourStep() >= 0) drawTour(); };
+window.addEventListener('hashchange', () => setTimeout(window.__tourCheck, 400));
+
+/* ---------------- guided first setup ---------------- */
 async function renderWelcome() {
   const s = await api('/settings');
-  $('#sidebar').style.display = 'none'; $('#tabs').style.display = 'none';
-  view.innerHTML = `
-  <form class="card pad stack" id="wf" style="max-width:640px;margin:4vh auto;gap:14px">
-    <div style="display:flex;gap:12px;align-items:center"><img src="${APP_ICON}" alt="" width="48" height="48" style="border-radius:12px"><div><h1 style="font-size:24px">Welcome to Shop Invoice Manager</h1><div class="small muted">A few details and you’re ready to write your first repair order. You can change any of this later in Settings.</div></div></div>
-    ${ME.testMode ? '' : `<div class="welcome-acct"><div><strong>Already use Shop Invoice Manager on another computer or phone?</strong><span class="small muted">Sign in to your shop account and everything comes over automatically.</span></div><button type="button" class="btn" id="w_signin">Sign in instead</button></div>
-    <div class="label" style="margin-top:2px">New shop? Fill these in:</div>`}
-    <div class="field"><label for="w_name">Shop name</label><input class="input" id="w_name" name="shop_name" required value="${esc(s.shop_name === 'My Auto Repair' ? '' : s.shop_name)}" placeholder="e.g. Main Street Auto"></div>
-    <div class="grid2" style="gap:12px">
-      <div class="field"><label for="w_phone">Shop phone</label><input class="input" id="w_phone" name="shop_phone" type="tel" value="${esc(s.shop_phone)}"></div>
-      <div class="field"><label for="w_email">Shop email</label><input class="input" id="w_email" name="shop_email" type="email" value="${esc(s.shop_email)}"></div>
-    </div>
-    <div class="field"><label for="w_addr">Address (printed on invoices)</label><input class="input" id="w_addr" name="shop_address" value="${esc(s.shop_address)}"></div>
-    <div class="grid" style="gap:12px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">
-      <div class="field"><label for="w_country">Country</label><select class="input" id="w_country" name="country"><option value="US" ${s.country !== 'CA' ? 'selected' : ''}>United States</option><option value="CA" ${s.country === 'CA' ? 'selected' : ''}>Canada</option></select></div>
-      <div class="field" id="w_provF" ${s.country === 'CA' ? '' : 'hidden'}><label for="w_prov">Province / territory</label><select class="input" id="w_prov" name="province"><option value="">Choose…</option>${Object.entries(CA_PROV).map(([k, v]) => `<option value="${k}" ${s.province === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></div>
-      <div class="field" id="w_taxF"><label for="w_tax">Sales tax %</label><input class="input" id="w_tax" name="tax_rate" inputmode="decimal" value="${esc(s.tax_rate)}"></div>
-      <div class="field"><label for="w_lab">Hourly labour rate $</label><input class="input" id="w_lab" name="labor_rate" inputmode="decimal" value="${esc(s.labor_rate)}"></div>
-    </div>
-    <div class="small muted" id="w_taxNote"></div>
-    <div class="actions"><button type="button" class="btn" id="w_skip">Skip for now</button><button class="btn primary">Start using the app</button></div>
-  </form>`;
+  $('#sidebar').style.display = 'none'; $('#tabs').style.display = 'none'; $('#topbar').style.display = 'none';
+  const v = { ...s };
   const extra = {};
+  const steps = ['start', 'shop', 'logo', 'tax', 'rates', 'done'];
+  let step = ME.testMode ? 1 : 0;
+  const show = () => { $('#sidebar').style.display = ''; $('#tabs').style.display = ''; $('#topbar').style.display = ''; };
+  const draw = () => {
+    const k = steps[step];
+    const dots = steps.slice(1, -1).map((_, i) => `<i class="${i < step ? 'on' : ''}"></i>`).join('');
+    let body = '';
+    if (k === 'start') body = `<h1>Welcome to Shop Invoice Manager</h1><p class="lead">Write repair orders, turn them into invoices, take payments and remind customers when service is due. Let’s get your shop set up — it takes about two minutes.</p>
+      <div class="wiz-choice"><button type="button" id="w_new"><span class="q-ico" style="width:44px;height:44px;border-radius:12px;background:var(--accent-soft);display:flex;align-items:center;justify-content:center">${svgI('plus').replace('<svg ', '<svg style="width:22px;height:22px;fill:none;stroke:var(--accent);stroke-width:2.2" ')}</span><span><strong>Set up a new shop</strong><small>First time using the app</small></span></button>
+      <button type="button" id="w_signin"><span class="q-ico" style="width:44px;height:44px;border-radius:12px;background:var(--info-bg);display:flex;align-items:center;justify-content:center">${svgI('customers').replace('<svg ', '<svg style="width:22px;height:22px;fill:none;stroke:var(--info);stroke-width:1.9" ')}</span><span><strong>Sign in instead</strong><small>Already use it on another computer or phone? Everything comes over.</small></span></button></div>`;
+    if (k === 'shop') body = `<h1>Your shop</h1><p class="lead">This goes at the top of every invoice. You can change it later in Settings.</p>
+      <div class="stack" style="gap:14px">
+      <div class="field"><label for="w_name">Shop name</label><input class="input" id="w_name" required value="${esc(v.shop_name === 'My Auto Repair' ? '' : v.shop_name)}" placeholder="e.g. Main Street Auto"></div>
+      <div class="grid2" style="gap:12px"><div class="field"><label for="w_phone">Phone</label><input class="input" id="w_phone" type="tel" value="${esc(v.shop_phone)}"></div>
+      <div class="field"><label for="w_email">Email</label><input class="input" id="w_email" type="email" value="${esc(v.shop_email)}"></div></div>
+      <div class="field"><label for="w_addr">Address</label><input class="input" id="w_addr" value="${esc(v.shop_address)}" placeholder="Street, city"></div></div>`;
+    if (k === 'logo') body = `<h1>Your logo <span class="muted" style="font-weight:600;font-size:16px">(optional)</span></h1><p class="lead">Add your logo and it appears on every invoice. A picture of it from your phone works fine.</p>
+      <div class="row" style="align-items:center;gap:16px"><div class="logo-prev" id="w_logoPrev">${v.shop_logo ? `<img src="${esc(v.shop_logo)}" alt="Your logo">` : '<span class="small muted">No logo yet</span>'}</div>
+      <label class="btn">Choose a picture<input type="file" accept="image/*" id="w_logo" hidden></label>${v.shop_logo ? '<button type="button" class="btn ghost" id="w_logoRm">Remove</button>' : ''}</div>`;
+    if (k === 'tax') body = `<h1>Where you are</h1><p class="lead">This sets your sales tax and whether distances are in miles or kilometres.</p>
+      <div class="grid2" style="gap:12px">
+      <div class="field"><label for="w_country">Country</label><select class="input" id="w_country"><option value="US" ${v.country !== 'CA' ? 'selected' : ''}>United States</option><option value="CA" ${v.country === 'CA' ? 'selected' : ''}>Canada</option></select></div>
+      <div class="field" id="w_provF" ${v.country === 'CA' ? '' : 'hidden'}><label for="w_prov">Province / territory</label><select class="input" id="w_prov"><option value="">Choose…</option>${Object.entries(CA_PROV).map(([c, p]) => `<option value="${c}" ${v.province === c ? 'selected' : ''}>${p[0]}</option>`).join('')}</select></div>
+      <div class="field" id="w_taxF" ${v.country === 'CA' ? 'hidden' : ''}><label for="w_tax">Sales tax % ${tip('Your local sales tax rate on parts. Put 0 if you don’t charge sales tax. Labour tax can be set later in Settings → Prices &amp; taxes.')}</label><input class="input" id="w_tax" inputmode="decimal" value="${esc(v.tax_rate)}"></div>
+      </div><div class="tax-sum" id="w_taxNote" style="margin-top:14px" hidden></div>`;
+    if (k === 'rates') body = `<h1>Your prices</h1><p class="lead">These fill in by themselves when you add work and parts. You can always change a price on a job.</p>
+      <div class="grid2" style="gap:12px">
+      <div class="field"><label for="w_lab">Hourly ${LAB().toLowerCase()} rate ($)</label><input class="input" id="w_lab" inputmode="decimal" value="${esc(v.labor_rate)}"></div>
+      <div class="field"><label for="w_markup">Parts markup % ${tip('When you type what a part cost you, its price is filled in with this markup. For example, 40% turns a $100 part into $140.')}</label><input class="input" id="w_markup" inputmode="decimal" value="${esc(v.parts_markup)}"></div></div>`;
+    if (k === 'done') body = `<h1>You’re ready to go</h1><p class="lead">Here’s what we saved. Change any of it later in Settings.</p>
+      <div class="wiz-sum card pad"><span>Shop</span><span>${esc(v.shop_name || '—')}</span><span>Phone</span><span>${esc(v.shop_phone || '—')}</span><span>Tax</span><span>${esc([v.tax1_label && `${v.tax1_label} ${Number(v.tax_rate)}%`, v.tax2_label && Number(v.tax2_rate) ? `${v.tax2_label} ${Number(v.tax2_rate)}%` : ''].filter(Boolean).join(' + ') || Number(v.tax_rate) + '%')}</span><span>${LAB()} rate</span><span>${money(v.labor_rate)}/hr</span><span>Logo</span><span>${v.shop_logo ? 'Added' : 'None yet'}</span></div>
+      <div class="note" style="margin-top:16px"><strong>New here?</strong> The guided tour shows you how to make your first repair order, right on your screen. It takes about two minutes.</div>`;
+    view.innerHTML = `<div class="wiz"><div class="wiz-top"><img src="${APP_ICON}" alt="" width="44" height="44"><strong>Shop Invoice Manager</strong>${k !== 'start' && k !== 'done' ? `<div class="wiz-dots" aria-label="Step ${step} of ${steps.length - 2}">${dots}</div>` : ''}</div>
+      <form class="card wiz-card" id="wf" novalidate>${body}
+        ${k === 'start' ? `<div class="wiz-actions"><span></span><button type="button" class="btn ghost" id="w_skip">Skip setup for now</button></div>`
+        : k === 'done' ? `<div class="wiz-actions"><button type="button" class="btn" id="w_go">Go to the app</button><button type="submit" class="btn primary lg" id="w_tour">${svgI('play')}Show me how</button></div>`
+        : `<div class="wiz-actions"><button type="button" class="btn" id="w_back">Back</button><span class="row" style="gap:8px"><button type="button" class="btn ghost" id="w_skip">Skip setup</button><button type="submit" class="btn primary" id="w_next">${k === 'rates' ? 'Finish' : k === 'logo' && !v.shop_logo ? 'Skip this step' : 'Next'}</button></span></div>`}
+      </form></div>`;
+    wire(k);
+  };
+  const read = k => {
+    if (k === 'shop') Object.assign(v, { shop_name: $('#w_name').value.trim(), shop_phone: $('#w_phone').value.trim(), shop_email: $('#w_email').value.trim(), shop_address: $('#w_addr').value.trim() });
+    if (k === 'tax') { v.country = $('#w_country').value; v.province = $('#w_prov').value; if (v.country !== 'CA') { v.tax_rate = $('#w_tax').value; Object.assign(v, { tax1_label: 'Sales tax', tax2_label: '', tax2_rate: 0, distance_unit: 'mi' }); } else Object.assign(v, extra); }
+    if (k === 'rates') Object.assign(v, { labor_rate: $('#w_lab').value, parts_markup: $('#w_markup').value });
+  };
   const applyProv = () => {
     const p = CA_PROV[$('#w_prov').value];
-    if (!p) return;
+    const note = $('#w_taxNote');
+    if (!p) { note.hidden = true; return; }
     Object.assign(extra, { tax1_label: p[1], tax_rate: p[2], tax2_label: p[3], tax2_rate: p[4], tax2_labor: '1', labor_taxable: '1', distance_unit: 'km', tax_number_label: p[0] === 'Quebec' ? 'GST # / QST #' : p[1] + ' #' });
-    $('#w_tax').value = p[2];
-    $('#w_taxNote').textContent = `${p[0]}: ${p[1]} ${p[2]}%${p[3] ? ` + ${p[3]} ${p[4]}%` : ''}, distances in kilometres. Add your GST/HST number later in Settings.`;
+    note.hidden = false; note.textContent = `${p[0]}: ${p[1]} ${p[2]}%${p[3] ? ` + ${p[3]} ${p[4]}%` : ''}, distances in kilometres. Add your ${p[1]} number later in Settings.`;
   };
-  $('#w_country').onchange = e => {
-    const ca = e.target.value === 'CA'; $('#w_provF').hidden = !ca; $('#w_taxF').hidden = ca;
-    if (!ca) { Object.keys(extra).forEach(k => delete extra[k]); Object.assign(extra, { tax1_label: 'Sales tax', tax2_label: '', tax2_rate: 0, distance_unit: 'mi' }); $('#w_taxNote').textContent = ''; }
+  const finish = async (tour) => {
+    const body = { setup_done: '1' };
+    for (const k of ['shop_name', 'shop_phone', 'shop_email', 'shop_address', 'country', 'province', 'tax_rate', 'tax1_label', 'tax2_label', 'tax2_rate', 'tax2_labor', 'labor_taxable', 'distance_unit', 'tax_number_label', 'labor_rate', 'parts_markup']) if (v[k] !== undefined && v[k] !== s[k]) body[k] = v[k];
+    if (v.shop_name === '') delete body.shop_name;
+    await api('/settings', { method: 'PUT', body }); await loadSettings(); show();
+    location.hash = '#/';
+    if (tour) setTimeout(startTour, 300);
   };
-  $('#w_prov').onchange = applyProv;
-  if (s.country === 'CA') { $('#w_taxF').hidden = true; applyProv(); }
-  const finish = async body => { await api('/settings', { method: 'PUT', body: { ...body, setup_done: '1' } }); await loadSettings(); $('#sidebar').style.display = ''; $('#tabs').style.display = ''; location.hash = '#/'; };
-  $('#w_skip').onclick = () => finish({});
-  $('#w_signin')?.addEventListener('click', () => { $('#sidebar').style.display = ''; $('#tabs').style.display = ''; location.hash = '#/settings/account'; });
-  $('#wf').onsubmit = e => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); finish({ ...b, ...extra, tax_rate: extra.tax_rate ?? b.tax_rate }); };
+  const wire = k => {
+    $('#w_new')?.addEventListener('click', () => { step = 1; draw(); });
+    $('#w_signin')?.addEventListener('click', () => { show(); location.hash = '#/settings/account'; });
+    $('#w_skip')?.addEventListener('click', () => finish(false));
+    $('#w_back')?.addEventListener('click', () => { read(k); step = Math.max(ME.testMode ? 1 : 0, step - 1); draw(); });
+    $('#w_go')?.addEventListener('click', () => finish(false));
+    if (k === 'tax') { $('#w_country').onchange = e => { const ca = e.target.value === 'CA'; $('#w_provF').hidden = !ca; $('#w_taxF').hidden = ca; $('#w_taxNote').hidden = !ca || !$('#w_prov').value; }; $('#w_prov').onchange = applyProv; if (v.country === 'CA') applyProv(); }
+    if (k === 'logo') {
+      $('#w_logo').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { v.shop_logo = await trimLogo(f); await api('/settings', { method: 'PUT', body: { shop_logo: v.shop_logo } }); draw(); } catch (err) { toast(err.message); } };
+      $('#w_logoRm')?.addEventListener('click', async () => { v.shop_logo = ''; await api('/settings', { method: 'PUT', body: { shop_logo: '' } }); draw(); });
+    }
+    $('#wf').onsubmit = async e => {
+      e.preventDefault();
+      if (k === 'done') return finish(true);
+      read(k);
+      if (k === 'shop' && !v.shop_name) { $('#w_name').focus(); toast('Type your shop’s name to carry on'); return; }
+      if (k === 'tax' && v.country === 'CA' && !v.province) { toast('Pick your province or territory'); return; }
+      step++; draw();
+      $('#wf input:not([type=file]),#wf select')?.focus();
+    };
+    setTimeout(() => $('#wf input:not([type=file]),#wf select')?.focus(), 50);
+  };
+  draw();
 }
 
 function gettingStarted(s) {
@@ -1777,24 +2107,23 @@ function gettingStarted(s) {
   try { if (localStorage.getItem('sim_gs_hide') === '1') return ''; } catch {}
   const steps = [
     [SETTINGS.shop_name && SETTINGS.shop_name !== 'My Auto Repair', 'Add your shop details', '#/settings/shop'],
-    [s.counts.customers > 0, 'Add your first customer', '#/customers'],
-    [s.counts.invoices > 0, 'Write your first repair order', null],
-    ...(STANDALONE() ? [[flatServices().length > 0, 'Save your flat-rate services (optional)', '#/settings/services']] : []),
+    [!!SETTINGS.shop_logo, 'Add your logo (optional)', '#/settings/shop'],
+    [s.counts.invoices > 0, 'Make your first repair order', 'tour'],
+    ...(flatServices().length || STANDALONE() ? [[flatServices().length > 0, 'Save your common flat-rate jobs (optional)', '#/settings/services']] : []),
     ...(ME.testMode ? [] : [[!!ME.cloud?.signedIn, 'Turn on online sync so all your devices match', '#/settings/account']]),
-    ...(PHONE() ? [] : [
-      [!!SETTINGS.smtp_host, 'Set up email so you can send invoices', '#/settings/messages']])
+    ...(PHONE() ? [] : [[!!SETTINGS.smtp_host, 'Set up email so you can send invoices', '#/settings/messages']])
   ];
-  if (steps.every(x => x[0]) || s.counts.invoices >= 25) return '';
+  const done = steps.filter(x => x[0]).length;
+  if (done === steps.length || s.counts.invoices >= 25) return '';
   return `<section class="card pad" style="margin-bottom:20px" id="gs">
-    <div class="li-top"><h2 style="font-size:16px">Getting started</h2><button class="btn sm" id="gsHide">Hide</button></div>
-    <div class="stack small" style="gap:8px;margin-top:10px">${steps.map(([done, label, href], i) => `<div style="display:flex;gap:10px;align-items:center">
-      <span aria-hidden="true" style="width:22px;height:22px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;${done ? 'background:var(--ok-bg);color:var(--ok)' : 'border:2px solid var(--border);color:var(--muted)'}">${done ? '✓' : i + 1}</span>
-      ${done ? `<span class="muted" style="text-decoration:line-through">${label}</span>` : href ? `<a href="${href}" style="font-weight:600">${label}</a>` : `<button class="btn sm primary" data-gs-ro>${label}</button>`}</div>`).join('')}</div>
+    <div class="li-top"><h2 style="font-size:17px">Getting started</h2><span class="row" style="gap:8px;align-items:center"><span class="small muted">${done} of ${steps.length} done</span><button class="btn sm ghost" id="gsHide">Hide</button></span></div>
+    <div class="progress" style="margin-top:12px"><i style="width:${Math.round(done / steps.length * 100)}%"></i></div>
+    <div class="gs-list">${steps.map(([ok, label, href]) => `<${ok ? 'div' : href === 'tour' ? 'button type="button" data-gs-tour' : `a href="${href}"`} class="gs-step${ok ? ' done' : ''}" style="${ok ? '' : 'text-decoration:none;color:inherit;cursor:pointer;background:none;border:0;font:inherit;text-align:left'}"><span class="tick" aria-hidden="true">${ok ? '✓' : ''}</span><span class="gs-t">${label}</span>${ok ? '' : '<span class="muted" aria-hidden="true">›</span>'}</${ok ? 'div' : href === 'tour' ? 'button' : 'a'}>`).join('')}</div>
   </section>`;
 }
 document.addEventListener('click', e => {
   if (e.target.closest('#gsHide')) { try { localStorage.setItem('sim_gs_hide', '1'); } catch {} $('#gs')?.remove(); }
-  if (e.target.closest('[data-gs-ro]')) newRepairOrder();
+  if (e.target.closest('[data-gs-tour]')) startTour();
 });
 
 /* ---------------- keyboard shortcuts ---------------- */
@@ -1802,7 +2131,8 @@ document.addEventListener('keydown', e => {
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '');
   if (e.key === '/' && !typing && !document.querySelector('.modal-bg')) {
     const box = $('#view input[type=search]');
-    if (box) { e.preventDefault(); box.focus(); } else { e.preventDefault(); location.hash = '#/'; setTimeout(() => $('#gsearch input')?.focus(), 300); }
+    e.preventDefault();
+    if (box) box.focus(); else if (matchMedia('(max-width:760px)').matches) $('#tbSearch')?.click(); else $('#topQ')?.focus();
   }
   if (e.key.toLowerCase() === 'n' && e.altKey && ME.canEdit) { e.preventDefault(); newRepairOrder(); }
 });
@@ -2121,7 +2451,7 @@ async function setDrive() {
 
 /* ---------------- sign-in for remote devices ---------------- */
 function renderLogin() {
-  $('#sidebar').style.display = 'none'; $('#tabs').style.display = 'none';
+  $('#sidebar').style.display = 'none'; $('#tabs').style.display = 'none'; $('#topbar').style.display = 'none';
   view.innerHTML = `
   <form class="login card pad" id="lf">
     <img src="${APP_ICON}" alt="" width="56" height="56" style="border-radius:12px">
@@ -2158,5 +2488,6 @@ async function loadSettings() {
   showTestBanner();
   if (ME.local && SETTINGS.setup_done !== '1' && location.hash !== '#/welcome' && !location.hash.includes('/print')) { location.hash = '#/welcome'; return; }
   router();
+  setTimeout(() => window.__tourCheck?.(), 800);
   if (ME.local) setInterval(async () => { try { ME = await api('/me'); await loadSettings(); } catch {} }, 30000);
 })();
