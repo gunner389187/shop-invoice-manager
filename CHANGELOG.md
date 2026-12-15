@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.12.0
+
+**Google Drive.** Connect the shop's Google account under *Settings → Google Drive*, on both the Windows app and the Android app.
+- **Daily backups to Drive.** Everything (invoices, customers, vehicles, photos and settings) goes into *Shop Invoice Manager › Backups* once a day, or whenever you tap *Back up now*. The newest 30 from each device are kept. Big backups use Google's resumable upload.
+- **Restore from Drive on any device**, including a new phone or a replacement computer. The app keeps a copy of how things were first, then restarts on the backup. The device stays connected to Drive and stays signed in to online sync, which then brings back anything newer from your other devices.
+- **Invoice PDFs to Drive.** Each finished invoice is saved as a PDF in *Shop Invoice Manager › Invoices › <month>*, named like *Invoice 1052 - John Smith.pdf*. When an invoice changes (a payment, a fixed line, a photo added to it) its PDF is updated, not duplicated. *Also save past invoices* catches up on older ones in the background. With online sync on, only one copy of each PDF is saved, whichever device gets there first.
+- **Private by design.** The app only asks for access to the files it makes, never the rest of your Drive. Backups carry no passwords or sign-in tokens.
+- **Plain messages** when Drive is full, Google access was removed, the Drive API isn't switched on, or there's no internet. Nothing is lost; it tries again.
+- Setup steps are in [DRIVE-SETUP.md](DRIVE-SETUP.md). Your Google client details can be built into the apps through GitHub secrets.
+
+**Fixes**
+- Long email addresses on the account pages now wrap instead of crowding the status badge.
+
 ## 1.11.0
 
 **Online sync with a shop account.** Create one account for the shop, then sign in on the Windows app, the Android app and any other computer. Each one keeps a complete copy of every invoice, customer, vehicle, photo and shop setting. Changes are shared over the internet within seconds, from anywhere with signal.

@@ -20,6 +20,10 @@ It keeps **its own complete copy** of everything on the phone, so it works anywh
 
 Everything comes down to the phone. After that, changes go up a few seconds after you make them, and the phone catches up every minute and every time you open the app. Anything done with no signal, like a job written up at a roadside call, goes up when the signal comes back. If two devices both create invoice number 1052 while offline, one keeps it and the other gets the next free number, the same on every device.
 
+## Google Drive
+
+Under **Settings → Google Drive**, tap **Connect Google Drive**. Google's page opens in the phone's browser. Allow access, then tap **Back to the app**. The phone then backs itself up to your Drive every day, and can save each finished invoice there as a PDF. **Restore from Google Drive…** brings back any backup, including one made on the shop computer. Setup steps are in [DRIVE-SETUP.md](../DRIVE-SETUP.md).
+
 ## Keeping your records safe
 
 When the phone is signed in to the shop account, your account and every other device hold a full copy. If the phone is lost, install the app on a new one and sign in, and everything comes back. If you don't use online sync:

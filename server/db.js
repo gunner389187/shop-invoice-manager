@@ -159,7 +159,7 @@ async function openDatabase(dataDir, opts = {}) {
   db.create_function('squash', x => (x == null ? '' : String(x).toUpperCase().replace(/[^A-Z0-9]/g, '')));
   db.exec(SCHEMA);
 
-  let inTx = false;
+  let inTx = false, frozen = false;
   const store = {
     file,
     dataDir,
@@ -198,7 +198,45 @@ async function openDatabase(dataDir, opts = {}) {
     },
     saveNow,
     backup,
-    exportBytes: () => db.export()
+    exportBytes: () => db.export(),
+    // One backup file: the database with every photo tucked inside it (the same format the phone uses).
+    packBackup(files = [], { strip = false } = {}) {
+      const d = new SQL.Database(db.export());
+      try {
+        // Backups that leave the device carry no sign-in tokens: restoring one asks you to sign in again.
+        if (strip) d.run("DELETE FROM settings WHERE key IN ('google_refresh','cloud_refresh')");
+        d.run('CREATE TABLE IF NOT EXISTS backup_files (path TEXT PRIMARY KEY, data BLOB)');
+        const st = d.prepare('INSERT OR REPLACE INTO backup_files (path, data) VALUES (?, ?)');
+        for (const f of files) st.run([f.path, f.bytes]);
+        st.free();
+        return d.export();
+      } finally { d.close(); }
+    },
+    // Checks a backup really is one of ours; returns the clean database and the photos inside it.
+    unpackBackup(bytes, { keep = null } = {}) {
+      let d;
+      try { d = new SQL.Database(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)); } catch { throw Object.assign(new Error('That file isn’t a Shop Invoice Manager backup.'), { status: 400 }); }
+      try {
+        const t = d.exec("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('invoices','customers','settings')");
+        if (!t.length || t[0].values.length < 3) throw new Error('bad');
+        let files = [];
+        if (d.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='backup_files'").length) {
+          const r = d.exec('SELECT path, data FROM backup_files'); files = r.length ? r[0].values.map(([p, b]) => ({ path: String(p), bytes: b })) : [];
+          d.run('DROP TABLE backup_files');
+        }
+        if (keep) {
+          // This device stays itself after a restore: its own ID, Google Drive and online-sync sign-in, and a fresh
+          // start for online sync (it re-reads the account, and doesn't re-send what the backup already held).
+          const put = d.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
+          for (const [k, v] of Object.entries(keep)) put.run([k, v == null ? '' : String(v)]);
+          put.free();
+          try { d.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('cloud_last_pushed', (SELECT n FROM sync_seq))"); } catch {}
+        }
+        return { clean: d.export(), files };
+      } catch { throw Object.assign(new Error('That file isn’t a Shop Invoice Manager backup.'), { status: 400 }); } finally { d.close(); }
+    },
+    // Replaces the database file and stops this copy from saving over it (the app restarts next).
+    replaceWith(clean) { frozen = true; clearTimeout(timer); storage.write(clean); }
   };
 
   // Seed default settings without overwriting existing values.
@@ -225,6 +263,7 @@ async function openDatabase(dataDir, opts = {}) {
   }
   function saveNow() {
     clearTimeout(timer);
+    if (frozen) return;
     if (inTx) { timer = setTimeout(saveNow, 50); return; }
     let bytes;
     try { bytes = db.export(); } catch (e) { console.error('save postponed:', e.message); timer = setTimeout(saveNow, 250); return; }

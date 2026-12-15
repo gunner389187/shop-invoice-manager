@@ -73,6 +73,8 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE = 41;
 
     private WebView web;
+    /** Hidden web views making Drive PDFs; kept here so they aren't thrown away mid-job. */
+    private final java.util.Set<WebView> offscreen = new java.util.HashSet<>();
     private FrameLayout root;
     private ValueCallback<Uri[]> fileCallback;
     private Uri cameraUri;
@@ -356,7 +358,7 @@ public class MainActivity extends Activity {
         public void http(String id, String method, String url, String headersJson, String bodyBase64) {
             new Thread(() -> {
                 int status = 0;
-                String type = "", body = "", error = "";
+                String type = "", body = "", error = "", location = "";
                 HttpURLConnection c = null;
                 try {
                     c = (HttpURLConnection) new URL(url).openConnection();
@@ -376,6 +378,7 @@ public class MainActivity extends Activity {
                     }
                     status = c.getResponseCode();
                     type = c.getContentType() == null ? "" : c.getContentType();
+                    location = c.getHeaderField("Location") == null ? "" : c.getHeaderField("Location");
                     InputStream in = status >= 400 ? c.getErrorStream() : c.getInputStream();
                     if (in != null) {
                         try (InputStream is = in; java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream()) {
@@ -390,9 +393,108 @@ public class MainActivity extends Activity {
                     if (c != null) c.disconnect();
                 }
                 String js = "window.__httpDone && window.__httpDone(" + JSONObject.quote(id) + "," + status + "," + JSONObject.quote(type) + ","
-                        + JSONObject.quote(body) + "," + JSONObject.quote(error) + ")";
+                        + JSONObject.quote(body) + "," + JSONObject.quote(error) + "," + JSONObject.quote(location) + ")";
                 runOnUiThread(() -> web.evaluateJavascript(js, null));
             }).start();
+        }
+
+        /** Opens a web address in the phone's browser (used for signing in to Google, which isn't allowed inside apps' web views). */
+        @JavascriptInterface
+        public void openUrl(String url) {
+            runOnUiThread(() -> {
+                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+                catch (Exception e) { MainActivity.this.toast("No web browser found on this phone."); }
+            });
+        }
+
+        /**
+         * Google sign-in sends the browser back to http://127.0.0.1:<port>/?code=... when you approve access.
+         * This listens on that port (on the phone only), answers with a "go back to the app" page, and hands the
+         * answer to the page through window.__oauthDone(port, pathAndQuery). Returns the port, or 0 if it couldn't listen.
+         */
+        @JavascriptInterface
+        public int oauthListen() {
+            final java.net.ServerSocket server;
+            try { server = new java.net.ServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1")); server.setSoTimeout(10 * 60 * 1000); }
+            catch (Exception e) { return 0; }
+            final int port = server.getLocalPort();
+            new Thread(() -> {
+                try (java.net.ServerSocket ss = server) {
+                    while (true) {
+                        try (java.net.Socket sock = ss.accept()) {
+                            sock.setSoTimeout(10000);
+                            java.io.BufferedReader rd = new java.io.BufferedReader(new java.io.InputStreamReader(sock.getInputStream(), "UTF-8"));
+                            String line = rd.readLine();
+                            String target = line != null && line.split(" ").length > 1 ? line.split(" ")[1] : "/";
+                            boolean answer = target.contains("code=") || target.contains("error=");
+                            String page = answer
+                                    ? "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>Shop Invoice Manager</title>"
+                                      + "<body style='font-family:sans-serif;padding:32px;text-align:center;background:#111;color:#eee'>"
+                                      + "<h2>" + (target.contains("code=") ? "Google Drive is connected" : "Google Drive wasn't connected") + "</h2>"
+                                      + "<p>You can go back to Shop Invoice Manager now.</p>"
+                                      + "<p><a href='intent://drive#Intent;scheme=shopinvoice;package=" + getPackageName() + ";end' "
+                                      + "style='display:inline-block;padding:14px 22px;background:#c2410c;color:#fff;border-radius:10px;text-decoration:none;font-weight:bold'>Back to the app</a></p></body>"
+                                    : "Not found";
+                            byte[] out = page.getBytes("UTF-8");
+                            OutputStream os = sock.getOutputStream();
+                            os.write(((answer ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found") + "\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + out.length + "\r\nConnection: close\r\n\r\n").getBytes("UTF-8"));
+                            os.write(out); os.flush();
+                            if (answer) {
+                                String js = "window.__oauthDone && window.__oauthDone(" + port + "," + JSONObject.quote(target) + ")";
+                                runOnUiThread(() -> web.evaluateJavascript(js, null));
+                                return;
+                            }
+                        } catch (java.net.SocketTimeoutException timeout) { return; }
+                        catch (Exception ignored) { }
+                    }
+                } catch (Exception ignored) { }
+            }).start();
+            return port;
+        }
+
+        /**
+         * Turns a complete HTML page (an invoice) into PDF bytes in the background, without showing it, and hands them
+         * to the page as base64 through window.__pdfDone(id, base64, error). Used to save invoices to Google Drive.
+         */
+        @JavascriptInterface
+        public void htmlPdf(String id, String html, String name) {
+            runOnUiThread(() -> {
+                WebView w = new WebView(MainActivity.this);
+                offscreen.add(w);
+                w.getSettings().setJavaScriptEnabled(false);
+                w.setWebViewClient(new WebViewClient() {
+                    boolean done = false;
+                    @Override
+                    public void onPageFinished(WebView view, String url) {
+                        if (done) return;
+                        done = true;
+                        view.postDelayed(() -> {
+                            File out = new File(getCacheDir(), "drive-" + safeName(id) + ".pdf");
+                            PrintAttributes attrs = new PrintAttributes.Builder()
+                                    .setMediaSize(PrintAttributes.MediaSize.NA_LETTER)
+                                    .setResolution(new PrintAttributes.Resolution("pdf", "pdf", 300, 300))
+                                    .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
+                                    .build();
+                            boolean started = PdfMaker.make(view.createPrintDocumentAdapter(name == null ? "Invoice" : name), attrs, out, ok -> new Thread(() -> {
+                                String b64 = "", err = ok ? "" : "The PDF couldn't be made on this phone.";
+                                if (ok) {
+                                    try (java.io.FileInputStream in = new java.io.FileInputStream(out); java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream()) {
+                                        copy(in, bo); b64 = Base64.encodeToString(bo.toByteArray(), Base64.NO_WRAP);
+                                    } catch (Exception e) { err = "The PDF couldn't be read."; }
+                                }
+                                out.delete();
+                                String js = "window.__pdfDone && window.__pdfDone(" + JSONObject.quote(id) + "," + JSONObject.quote(b64) + "," + JSONObject.quote(err) + ")";
+                                runOnUiThread(() -> { web.evaluateJavascript(js, null); offscreen.remove(view); view.destroy(); });
+                            }).start());
+                            if (!started) {
+                                String js = "window.__pdfDone && window.__pdfDone(" + JSONObject.quote(id) + ",\"\",\"The PDF couldn't be made on this phone.\")";
+                                web.evaluateJavascript(js, null); offscreen.remove(view); view.destroy();
+                            }
+                        }, 400);
+                    }
+                });
+                w.loadDataWithBaseURL("https://appassets.androidplatform.net/", html, "text/html", "UTF-8", null);
+            });
         }
 
         /** Opens Android's print screen for what's on screen (it includes "Save as PDF"). */

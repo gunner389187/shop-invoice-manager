@@ -116,7 +116,8 @@ const windowsHelpers = process.platform !== 'win32' ? null : {
 
 app.whenReady().then(async () => {
   try {
-    srv = await createServer({ dataDir: path.join(app.getPath('userData'), 'data'), port: PORT, renderPdf, secrets, windows: windowsHelpers });
+    srv = await createServer({ dataDir: path.join(app.getPath('userData'), 'data'), port: PORT, renderPdf, secrets, windows: windowsHelpers,
+      driveHooks: { oauthListen: require('./server/loopback').oauthListen, openUrl: url => shell.openExternal(url), restart: () => { app.relaunch(); quitting = true; app.exit(0); } } });
   } catch (err) {
     dialog.showErrorBox('Could not start', err.code === 'EADDRINUSE'
       ? `Port ${PORT} is already in use. Is Shop Invoice Manager already running?`

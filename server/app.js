@@ -7,6 +7,7 @@ const fs = require('fs');
 const { openDatabase } = require('./db');
 const { createSync, SHOP_KEYS } = require('./sync');
 const { createCloud } = require('./cloud');
+const { createDrive } = require('./drive');
 const { registerFeatures } = require('./features');
 const { seedDemo } = require('./demo');
 
@@ -20,7 +21,7 @@ function isLocal(req) {
   return a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
 }
 
-async function createServer({ dataDir, port, renderPdf = null, secrets = { encrypt: s => s, decrypt: s => s }, dbOptions = {}, platform = 'desktop', host = '0.0.0.0', testMode = false, seedSettings = null, realUrl = '', onTestReset = null, standalone = false, windows = null }) {
+async function createServer({ dataDir, port, renderPdf = null, secrets = { encrypt: s => s, decrypt: s => s }, dbOptions = {}, platform = 'desktop', host = '0.0.0.0', testMode = false, seedSettings = null, realUrl = '', onTestReset = null, standalone = false, windows = null, driveHooks = {} }) {
   const photosDir = path.join(dataDir, 'photos');
   const db = await openDatabase(dataDir, dbOptions);
   const setting = k => (db.get('SELECT value FROM settings WHERE key = ?', [k]) || {}).value;
@@ -32,6 +33,34 @@ async function createServer({ dataDir, port, renderPdf = null, secrets = { encry
   try { cloudDefaults = (typeof window !== 'undefined' && window.__CLOUD_DEFAULTS) || JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'cloud-config.json'), 'utf8')); } catch {}
   const cloud = createCloud({ db, setting: k => setting(k), setSetting: (k, v) => setSetting(k, v), photosDir, secrets, defaults: cloudDefaults || {} });
   cloud.setApply(sync.apply);
+  // Settings that belong to this device, not to the backup being restored.
+  const KEEP_KEYS = ['device_id', 'google_client_id', 'google_client_secret', 'google_refresh', 'google_email', 'google_emulator', 'google_folders', 'google_backup_on', 'google_pdf_on', 'google_pdf_since',
+    'cloud_api_key', 'cloud_project', 'cloud_emulator', 'cloud_uid', 'cloud_email', 'cloud_refresh'];
+  const keepOnRestore = () => ({ ...Object.fromEntries(KEEP_KEYS.map(k => [k, setting(k) ?? ''])), cloud_pulled_at: '', cloud_pulled_name: '', cloud_pending: '', shop_mtime: '0', cloud_shop_pushed: '0' });
+  // Google Drive: daily backups and invoice PDFs. Windows supplies sign-in and PDFs from main.js; the phone from mobile/entry.js.
+  const PHOTO_FILE = /^[a-f0-9]{32}\.(jpg|png|webp)$/;
+  const drive = createDrive({
+    db, setting: k => setting(k), setSetting: (k, v) => setSetting(k, v), secrets, defaults: cloudDefaults || {}, fullInvoice: id => fullInvoice(id),
+    hooks: {
+      deviceName: platform === 'phone' ? 'Android phone' : 'Windows PC',
+      invoicePdf: renderPdf ? id => renderPdf(id, undefined, port) : null,
+      backupBytes: platform === 'phone' ? null : () => {
+        db.saveNow();
+        const files = fs.existsSync(photosDir) ? fs.readdirSync(photosDir).filter(f => PHOTO_FILE.test(f)).map(f => ({ path: '/data/photos/' + f, bytes: fs.readFileSync(path.join(photosDir, f)) })) : [];
+        return db.packBackup(files, { strip: true });
+      },
+      restoreBytes: platform === 'phone' ? null : async bytes => {
+        const { clean, files } = db.unpackBackup(bytes, { keep: keepOnRestore() });
+        db.backup(); // a copy of how things were, just in case
+        fs.mkdirSync(photosDir, { recursive: true });
+        for (const f of files) { const name = String(f.path).split('/').pop(); if (PHOTO_FILE.test(name)) fs.writeFileSync(path.join(photosDir, name), Buffer.from(f.bytes)); }
+        db.replaceWith(clean);
+        setTimeout(() => (driveHooks.restart || (() => process.exit(0)))(), 500);
+        return { ok: true, restarting: true };
+      },
+      ...driveHooks
+    }
+  });
   const ctx = {};
   // Test mode: a separate practice database filled with demo data on first open.
   if (testMode && !db.get('SELECT 1 AS x FROM customers LIMIT 1')) seedDemo(db, (k, v) => setSetting(k, v), seedSettings || {});
@@ -192,6 +221,17 @@ async function createServer({ dataDir, port, renderPdf = null, secrets = { encry
   api.post('/cloud/reset', localOnly, cloudOnly, wrap(req => cloud.resetPassword(req.body || {})));
   api.post('/cloud/signout', localOnly, cloudOnly, wrap(() => cloud.signOut()));
   api.post('/cloud/sync', localOnly, cloudOnly, wrap(() => cloud.syncNow()));
+  // ---------- Google Drive ----------
+  const driveOnly = (req, res, next) => (testMode ? res.status(409).json({ error: 'Google Drive is off in test mode, so practice data never reaches your Drive.' }) : next());
+  api.get('/drive/status', localOnly, (req, res) => res.json(testMode ? { available: false, testMode: true } : drive.status()));
+  api.post('/drive/configure', localOnly, driveOnly, wrap(req => drive.configure(req.body || {})));
+  api.post('/drive/connect', localOnly, driveOnly, wrap(() => drive.connect()));
+  api.post('/drive/disconnect', localOnly, driveOnly, wrap(() => drive.disconnect()));
+  api.post('/drive/options', localOnly, driveOnly, wrap(req => drive.setOptions(req.body || {})));
+  api.post('/drive/backup', localOnly, driveOnly, wrap(() => drive.backupNow()));
+  api.get('/drive/backups', localOnly, driveOnly, wrap(() => drive.listBackups()));
+  api.post('/drive/restore', localOnly, driveOnly, wrap(req => drive.restore((req.body || {}).id)));
+  api.post('/drive/pdfs', localOnly, driveOnly, wrap(() => drive.pdfRound()));
   api.get('/sync/discover', localOnly, wrap(() => sync.discover()));
   api.post('/sync/pairing-code', localOnly, (req, res) => res.json(sync.newPairingCode()));
   api.post('/sync/connect', localOnly, wrap(req => sync.connect(req.body || {})));
@@ -605,7 +645,7 @@ async function createServer({ dataDir, port, renderPdf = null, secrets = { encry
     const t = today();
     if (setting('last_backup_day') !== t) { try { db.backup(); setSetting('last_backup_day', t); } catch (e) { console.error('Backup failed', e); } }
   }
-  if (!testMode) { autoBackup(); cloud.start(); }
+  if (!testMode) { autoBackup(); cloud.start(); drive.start(); }
   const backupTimer = testMode ? null : setInterval(autoBackup, 60 * 60 * 1000);
 
   const server = await new Promise((resolve, reject) => {
@@ -613,9 +653,9 @@ async function createServer({ dataDir, port, renderPdf = null, secrets = { encry
     s.on('error', reject);
   });
   return {
-    server, port, db,
+    server, port, db, keepOnRestore,
     close() {
-      clearInterval(backupTimer); sync.stop(); cloud.stop(); db.saveNow(); server.close(); server.closeAllConnections?.();
+      clearInterval(backupTimer); sync.stop(); cloud.stop(); drive.stop(); db.saveNow(); server.close(); server.closeAllConnections?.();
       if (testSrv) { testSrv.close(); testSrv = null; }
     }
   };
