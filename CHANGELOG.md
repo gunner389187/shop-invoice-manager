@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.2 — Updates always show
+
+- **Opening a new version takes over from the old one.** Closing the window keeps the app running near the clock, so phones can still sync. Before, opening a newly downloaded version just brought back the old copy that was still running, with the old look. Now the newer version closes the older one and starts by itself, within a couple of seconds. (Copies older than 2.1.2 can't do this yet: the new version explains how to quit the old one from the icon near the clock.)
+- **No more old screens after an update.** The app now drops any screens Windows kept from the previous version, and always checks for the newest ones.
+
 ## 2.1.0 — Sign in with Google
 
 **One sign-in does everything.** Sync, daily backups and invoice PDFs all run through the shop's own Google account and Google Drive. On every computer and phone, tap **Sign in with Google**, choose the shop's account and tap Allow. There are no usernames or passwords to make up, and no Firebase project to create.

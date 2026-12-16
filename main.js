@@ -1,5 +1,6 @@
 'use strict';
-const { app, BrowserWindow, Menu, Tray, shell, dialog, nativeImage, nativeTheme, safeStorage } = require('electron');
+const { app, BrowserWindow, Menu, Tray, shell, dialog, nativeImage, nativeTheme, safeStorage, session } = require('electron');
+const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
 const { createServer } = require('./server/app');
@@ -11,8 +12,57 @@ let srv = null;
 let quitting = false;
 
 // Only one copy should run, since it owns the database and the network port.
-if (!app.requestSingleInstanceLock()) { app.quit(); }
-app.on('second-instance', () => { if (win) { win.show(); win.focus(); } });
+// When a NEWER version is opened while an older one is still running in the tray,
+// the older one steps aside so the update actually shows.
+const VERSION = app.getVersion();
+const isNewer = (a, b) => {
+  const p = v => String(v || '0').replace(/^v/, '').split('.').map(n => parseInt(n, 10) || 0);
+  const x = p(a), y = p(b);
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+};
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let haveLock = app.requestSingleInstanceLock({ version: VERSION });
+app.on('second-instance', (e, argv, cwd, data) => {
+  if (data && data.version && isNewer(data.version, VERSION)) {
+    quitting = true;
+    try { if (tray) tray.destroy(); } catch {}
+    try { app.releaseSingleInstanceLock(); } catch {}
+    app.exit(0);
+    return;
+  }
+  if (win) { win.show(); win.focus(); }
+});
+
+// Version of the copy that is already running (its server answers on the port), or '' if none answers.
+async function runningVersion() {
+  try { const r = await fetch(`http://localhost:${PORT}/api/me`, { signal: AbortSignal.timeout(2000) }); return (await r.json()).version || '?'; }
+  catch { return ''; }
+}
+
+// Called when another copy already holds the lock. Returns true once this copy may start.
+async function waitForLock() {
+  const other = await runningVersion();
+  if (other && other !== '?' && !isNewer(VERSION, other)) return false; // same or newer one is running: it has come to the front
+  for (let i = 0; i < 30; i++) {                                        // an older one: give it time to step aside
+    if (app.requestSingleInstanceLock({ version: VERSION })) return true;
+    await sleep(500);
+  }
+  await dialog.showMessageBox({
+    type: 'info', title: 'Shop Invoice Manager', buttons: ['OK'],
+    message: `An older copy${other && other !== '?' ? ` (version ${other})` : ''} of Shop Invoice Manager is still running.`,
+    detail: `To use version ${VERSION}: find the Shop Invoice Manager icon near the clock (click the ^ arrow if you don't see it), right-click it and choose "Quit". Then open this version again.`
+  });
+  return false;
+}
+
+// Start the server, waiting a moment if an older copy is still letting go of the port.
+async function startServer(opts) {
+  for (let i = 0; ; i++) {
+    try { return await createServer(opts); }
+    catch (err) { if (err.code !== 'EADDRINUSE' || i >= 20) throw err; await sleep(500); }
+  }
+}
 
 function createWindow() {
   win = new BrowserWindow({
@@ -115,8 +165,15 @@ const windowsHelpers = process.platform !== 'win32' ? null : {
 };
 
 app.whenReady().then(async () => {
+  if (!haveLock && !(await waitForLock())) { app.exit(0); return; }
+  // After an update, drop the old screens Chromium may have cached so the new look always shows.
   try {
-    srv = await createServer({ dataDir: path.join(app.getPath('userData'), 'data'), port: PORT, renderPdf, secrets, windows: windowsHelpers,
+    const vf = path.join(app.getPath('userData'), 'app-version.txt');
+    let last = ''; try { last = fs.readFileSync(vf, 'utf8').trim(); } catch {}
+    if (last !== VERSION) { await session.defaultSession.clearCache(); fs.writeFileSync(vf, VERSION); }
+  } catch {}
+  try {
+    srv = await startServer({ dataDir: path.join(app.getPath('userData'), 'data'), port: PORT, renderPdf, secrets, windows: windowsHelpers,
       driveHooks: { oauthListen: require('./server/loopback').oauthListen, openUrl: url => shell.openExternal(url), restart: () => { app.relaunch(); quitting = true; app.exit(0); } } });
   } catch (err) {
     dialog.showErrorBox('Could not start', err.code === 'EADDRINUSE'

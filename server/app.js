@@ -114,7 +114,8 @@ async function createServer({ dataDir, port, renderPdf = null, secrets = { encry
     if (!fs.existsSync(f)) return res.status(404).send('Phone version not included in this build.');
     res.set('Cache-Control', 'no-cache'); res.sendFile(f);
   });
-  app.use(express.static(path.join(__dirname, '..', 'public')));
+  // no-cache: the app always checks for newer screens (cheap: unchanged files answer 304), so an update shows straight away.
+  app.use(express.static(path.join(__dirname, '..', 'public'), { setHeaders: res => res.set('Cache-Control', 'no-cache') }));
 
   const api = express.Router();
   api.get('/me', (req, res) => res.json({
