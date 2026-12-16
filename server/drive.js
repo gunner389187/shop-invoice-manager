@@ -60,16 +60,30 @@ function createDrive({ db, setting, setSetting, secrets = { encrypt: s => s, dec
     const e = body && body.error;
     const reason = (e && (e.errors?.[0]?.reason || e.status)) || (typeof e === 'string' ? e : '') || '';
     const msg = (e && e.message) || (body && body.error_description) || '';
-    if (reason === 'invalid_grant') return { m: 'Google access was removed or has expired. Connect Google Drive again.', signout: true };
-    if (reason === 'invalid_client' || reason === 'unauthorized_client') return { m: 'Google didn’t accept the Client ID or Client secret. Check them under Google Drive setup.' };
+    if (reason === 'invalid_grant') return { m: 'Google access was removed or has expired. Sign in with Google again (Settings → Google account).', signout: true };
+    if (reason === 'invalid_client' || reason === 'unauthorized_client') return { m: 'Google didn’t accept the Client ID or Client secret. Check them under Settings → Google account → For the app’s owner.' };
     if (reason === 'accessNotConfigured' || /has not been used|is disabled/i.test(msg)) return { m: 'The Google Drive API isn’t turned on in your Google Cloud project. Turn it on (APIs & Services → Library → Google Drive API → Enable), wait a minute and try again.' };
     if (reason === 'storageQuotaExceeded') return { m: 'Your Google Drive is full. Free up space or get more storage, then try again.' };
     if (reason === 'rateLimitExceeded' || reason === 'userRateLimitExceeded' || status === 429) return { m: 'Google Drive is busy. It will try again in a few minutes.' };
-    if (status === 401) return { m: 'Google asked to sign in again. Connect Google Drive again.', signout: true };
+    if (status === 401) return { m: 'Google asked to sign in again. Sign in with Google again (Settings → Google account).', signout: true };
     if (status === 403) return { m: 'Google Drive refused this. ' + (msg || 'Check the Google Drive setup steps.') };
     if (status === 404) return { m: 'A Drive folder or file the app made was removed. It will be made again.', missing: true };
     if (status >= 500) return { m: 'Google Drive is having trouble. It will try again in a few minutes.' };
     return { m: msg || 'Google Drive didn’t accept that (error ' + status + ').' };
+  }
+
+  // Turns a failed connection into a plain reason, keeping the technical cause so a tester can report it.
+  function netErr(e, what = 'Google') {
+    const raw = [e && e.message, e && e.cause && (e.cause.code || e.cause.message)].filter(Boolean).join(' / ');
+    const t = raw.toLowerCase();
+    let m;
+    if (/unknownhost|unable to resolve|enotfound|eai_again|no address associated/.test(t)) m = `This device can’t reach the internet right now (it couldn’t find ${what}). Check Wi-Fi or mobile data. If other apps work, check that this app is allowed to use data, and turn off any ad blocker or “Private DNS” that blocks Google.`;
+    else if (/ssl|certificate|certpath|trust anchor|handshake|cert_/.test(t)) m = `Couldn’t make a secure connection to ${what}. Check that the date and time on this device are set automatically, and turn off any VPN or ad blocker, then try again.`;
+    else if (/timeout|timed out|etimedout/.test(t)) m = `${what} took too long to answer. Check the signal and try again.`;
+    else if (/econnrefused|connectexception|network is unreachable|enetunreach|failed to connect|ehostunreach/.test(t)) m = 'No internet connection right now. It will try again when you’re back online.';
+    else m = 'Couldn’t connect to ' + what + '. Check the internet connection and try again.';
+    if (raw) m += ` (Details: ${raw.slice(0, 160)})`;
+    return err(m, 503, 'OFFLINE');
   }
 
   async function call(url, { method = 'GET', headers = {}, body, json, form, raw, auth = true, retry = true } = {}) {
@@ -82,8 +96,8 @@ function createDrive({ db, setting, setSetting, secrets = { encrypt: s => s, dec
     if (method === 'PATCH') { h['X-HTTP-Method-Override'] = 'PATCH'; method = 'POST'; }
     try {
       res = await fetch(url, { method, headers: h, body: json !== undefined ? JSON.stringify(json) : form ? new URLSearchParams(form).toString() : body });
-    } catch {
-      throw err('No internet connection right now. It will try again when you’re back online.', 503, 'OFFLINE');
+    } catch (e) {
+      throw netErr(e);
     }
     if (res.status === 401 && auth && retry) { accessToken = null; return call(url, { method: h['X-HTTP-Method-Override'] || method, headers, body, json, form, raw, auth, retry: false }); }
     if (raw && res.ok) return res;
@@ -241,13 +255,13 @@ function createDrive({ db, setting, setSetting, secrets = { encrypt: s => s, dec
         headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': mime, 'X-Upload-Content-Length': String(bytes.length), ...(method === 'PATCH' ? { 'X-HTTP-Method-Override': 'PATCH' } : {}) },
         body: JSON.stringify(m)
       });
-    } catch { throw err('No internet connection right now. It will try again when you’re back online.', 503, 'OFFLINE'); }
+    } catch (e) { throw netErr(e); }
     if (!start.ok) { let d = {}; try { d = await start.json(); } catch {} const p = plain(start.status, d); throw err(p.m, start.status, p.missing ? 'MISSING' : ''); }
     const where = start.headers.get('location');
     if (!where) throw err('Google Drive didn’t give an upload address. Try again.');
     let put;
     try { put = await fetch(where, { method: 'PUT', headers: { 'Content-Type': mime }, body: Buffer.from(bytes) }); }
-    catch { throw err('The upload was cut off. It will try again.', 503, 'OFFLINE'); }
+    catch (e) { const x = netErr(e); x.message = 'The upload was cut off. ' + x.message; throw x; }
     const text = await put.text(); let d = {}; try { d = JSON.parse(text); } catch {}
     if (!put.ok) { const p = plain(put.status, d); throw err(p.m, put.status); }
     return d;
