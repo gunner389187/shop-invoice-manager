@@ -4,6 +4,7 @@
 
 - **Opening a new version takes over from the old one.** Closing the window keeps the app running near the clock, so phones can still sync. Before, opening a newly downloaded version just brought back the old copy that was still running, with the old look. Now the newer version closes the older one and starts by itself, within a couple of seconds. (Copies older than 2.1.2 can't do this yet: the new version explains how to quit the old one from the icon near the clock.)
 - **Connection problems say why.** Instead of always saying “No internet connection”, the app now tells you if the device couldn’t find Google (no signal, data turned off for the app, or an ad blocker), couldn’t make a secure connection (usually the phone’s date and time), or Google was too slow, with the technical details at the end so testers can report them.
+- **Email problems say why, and stay in History.** A failed email used to show only “failed”. Now the History under Send explains the reason in plain words, with a **Fix email settings** button. The most common one, Gmail refusing a normal password, says exactly how to make an app password. The spaces Google shows in app passwords are ignored, and port 465/587 security is set automatically.
 - **No more old screens after an update.** The app now drops any screens Windows kept from the previous version, and always checks for the newest ones.
 
 ## 2.1.0 — Sign in with Google

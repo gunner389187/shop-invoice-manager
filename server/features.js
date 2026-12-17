@@ -41,13 +41,44 @@ function registerFeatures(api, ctx) {
     if (!emailReady()) throw httpErr(400, 'Email isn’t set up yet. Add your email server details in Settings → Email & text.');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to || '')) throw httpErr(400, 'That email address doesn’t look right.');
     const nodemailer = require('nodemailer');
+    const host = String(setting('smtp_host')).trim(), port = Number(setting('smtp_port')) || 587;
+    let pass = getSecret('smtp_pass') || '';
+    // Google shows app passwords as "abcd efgh ijkl mnop"; the spaces aren't part of it.
+    if (/gmail\.com|googlemail\.com/i.test(host)) pass = pass.replace(/\s+/g, '');
     const transport = nodemailer.createTransport({
-      host: setting('smtp_host'), port: Number(setting('smtp_port')) || 587, secure: setting('smtp_secure') === '1',
-      auth: setting('smtp_user') ? { user: setting('smtp_user'), pass: getSecret('smtp_pass') } : undefined,
-      connectionTimeout: 15000
+      host, port, secure: port === 465 ? true : setting('smtp_secure') === '1' && port !== 587,
+      auth: setting('smtp_user') ? { user: String(setting('smtp_user')).trim(), pass } : undefined,
+      connectionTimeout: 15000, greetingTimeout: 15000
     });
     const from = setting('smtp_from') || setting('smtp_user');
-    await transport.sendMail({ from: setting('shop_name') ? `"${setting('shop_name').replace(/"/g, '')}" <${from}>` : from, to, subject, text, attachments, replyTo: setting('shop_email') || undefined });
+    try {
+      await transport.sendMail({ from: setting('shop_name') ? `"${setting('shop_name').replace(/"/g, '')}" <${from}>` : from, to, subject, text, attachments, replyTo: setting('shop_email') || undefined });
+    } catch (e) { throw httpErr(502, smtpPlain(e, host)); }
+  }
+  // Email server errors in plain words (the technical message is kept at the end for support).
+  function smtpPlain(e, host) {
+    const raw = String((e && (e.response || e.message)) || e || '').replace(/\s+/g, ' ').trim();
+    const code = e && e.code, rc = e && e.responseCode;
+    const gmail = /gmail|google/i.test(host) || /google\.com\/mail|gsmtp/i.test(raw), outlook = /outlook|office365|hotmail|live\.com/i.test(host);
+    let m;
+    if (code === 'EAUTH' || rc === 535 || rc === 534 || /username and password not accepted|invalid login|authentication (failed|unsuccessful)|application-specific password/i.test(raw)) {
+      m = gmail
+        ? 'Gmail didn’t accept the email and password. Gmail needs an “app password”, not your normal Gmail password: go to myaccount.google.com → Security → 2-Step Verification (turn it on), then search “App passwords”, make one, and paste its 16 letters in Settings → Email & text messages.'
+        : outlook
+          ? 'Outlook didn’t accept the email and password. Check them in Settings → Email & text messages. If your account uses two-step sign-in, you may need an app password.'
+          : 'The email server didn’t accept the user name and password. Check them in Settings → Email & text messages.';
+    } else if (/wrong version number|ssl routines|unknown protocol/i.test(raw) || code === 'ESOCKET' && /tls|ssl/i.test(raw)) {
+      m = 'The email server settings don’t match: use port 587 (most providers), or 465 with “secure connection” on. Check Settings → Email & text messages.';
+    } else if (code === 'EDNS' || /getaddrinfo|enotfound/i.test(raw)) {
+      m = `This computer couldn’t find the email server “${host}”. Check the internet connection and the server name in Settings → Email & text messages.`;
+    } else if (code === 'ETIMEDOUT' || code === 'ECONNECTION' || /timeout|econnrefused|econnreset/i.test(raw)) {
+      m = 'Couldn’t reach the email server. Check the internet connection. Antivirus or a work network can block sending email (port 587); try again on another network or allow Shop Invoice Manager in the antivirus.';
+    } else if (code === 'EENVELOPE' || rc === 550 || rc === 553 || /recipient|mailbox unavailable|no such user/i.test(raw)) {
+      m = 'The email server refused the address. Check the customer’s email address, and the “From” address in Settings → Email & text messages.';
+    } else if (rc === 552 || /size|too large/i.test(raw)) {
+      m = 'The email was too large for the email server. Try sending without photos, or use Download PDF.';
+    } else m = 'The email wasn’t sent.';
+    return raw ? `${m} (Details: ${raw.slice(0, 180)})` : m;
   }
   function e164(phone) {
     const d = String(phone || '').replace(/[^\d+]/g, '');

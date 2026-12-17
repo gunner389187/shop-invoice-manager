@@ -967,7 +967,7 @@ async function sendDialog(inv) {
         ${pv.pdf ? `<a class="btn" href="/api/invoices/${inv.id}/pdf?download=1">Download PDF</a>` : ''}
         <button type="button" class="btn" data-close>Cancel</button><button class="btn primary" id="sendGo">Send</button></div>
     </form>
-    ${log.length ? `<div class="small"><div class="label" style="margin-bottom:6px">History</div>${log.slice(0, 5).map(l => `<div>${esc(new Date(l.sent_at.replace(' ', 'T') + 'Z').toLocaleString())} · ${l.channel === 'sms' ? 'Text' : 'Email'} to ${esc(l.recipient)} · ${l.ok ? '<span style="color:var(--ok)">sent</span>' : `<span style="color:var(--bad)">failed</span>`}</div>`).join('')}</div>` : ''}`,
+    ${log.length ? `<div class="small"><div class="label" style="margin-bottom:6px">History</div>${log.slice(0, 5).map(l => `<div>${esc(new Date(l.sent_at.replace(' ', 'T') + 'Z').toLocaleString())} · ${l.channel === 'sms' ? 'Text' : 'Email'} to ${esc(l.recipient)} · ${l.ok ? '<span style="color:var(--ok)">sent</span>' : `<span style="color:var(--bad)">failed</span>${l.error ? `<div class="muted" style="margin:2px 0 6px 12px">${esc(l.error)}</div>` : ''}`}</div>`).join('')}${!log[0].ok && log[0].channel === 'email' && !PHONE() ? `<a class="btn sm" style="margin-top:6px" href="#/settings/messages">Fix email settings</a>` : ''}</div>` : ''}`,
     (m, close) => {
       let ch = 'email';
       const set = () => {
